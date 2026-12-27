@@ -202,6 +202,15 @@ def test_oracle_does_not_lose_small_directions(rng, size):
         assert [float(parse(f).evaluate(values)) for f in fs] == vertex.tolist()
 
 
+def test_the_bound_of_the_zero_direction_is_exact():
+    """Coherent forecasts end at the zero direction; its gap was 5e-6, a bare solver tolerance."""
+    names = [f"x{i}" for i in range(17)]
+    assert MilpOracle(names).minimum(np.zeros(17))[2] == 0.0
+    r = repair(names, [0.5] * 17)
+    assert r.certificate.gap <= 1e-12
+    np.testing.assert_allclose(r.repaired, 0.5, atol=1e-12)
+
+
 def test_independent_events_admit_no_euclidean_book():
     """Reported as incoherent before 0.2.0: the oracle missed worlds near the solution."""
     q = [0.27, 0.04, 0.02, 0.81, 0.91, 0.61, 0.73, 0.54, 0.94, 0.82, 0.0, 0.86]

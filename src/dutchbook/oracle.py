@@ -105,6 +105,7 @@ class MilpOracle:
         self._A = sparse.csr_matrix((data, (ri, ci)), shape=shape)
         self._lo, self._hi = np.array(lo), np.array(hi)
         self._n = n
+        self._ranges = float(np.abs(self._A.data).sum())  # how far the left sides can move, summed
 
     def _row(self, terms: Sequence[tuple[int, float]], lo: float, hi: float) -> None:
         """Add ``lo <= sum(coef * var) <= hi``; repeated variables accumulate."""
@@ -218,8 +219,9 @@ class MilpOracle:
         """As :meth:`solve`, with a lower bound of ``<direction, v>`` over *all* worlds.
 
         The bound is the dual bound of the solver less what its tolerances allow it to be off:
-        about ``1e-11`` times the largest entry of ``direction``. It relies on the solver
-        keeping its tolerances, not on the returned world being optimal.
+        about ``1e-11`` to ``1e-10`` times the largest entry of ``direction``. It relies on the
+        solver keeping its tolerances, not on the returned world being optimal. For the zero
+        direction it is 0.
         """
         direction = np.asarray(direction, dtype=float)
         if direction.shape != (len(self.formulas),):
@@ -256,7 +258,11 @@ class MilpOracle:
             raise self._infeasible() if explain else ContradictoryKnowledgeError(self.given)
         if not res.success:
             raise RuntimeError(f"the integer program failed: {res.message}")
-        return np.rint(res.x), (res.mip_dual_bound - ABS_GAP - self._n * DUAL_TOL) / scale
+        if top == 0:
+            return np.rint(res.x), 0.0
+        # a multiplier may be off by DUAL_TOL per variable, and per constraint times its range
+        slack = ABS_GAP + DUAL_TOL * (self._n + self._ranges)
+        return np.rint(res.x), (res.mip_dual_bound - slack) / scale
 
     def __call__(self, direction: np.ndarray) -> np.ndarray:
         return self.solve(direction)[0]

@@ -18,7 +18,7 @@ from dutchbook import (
 )
 from dutchbook.batch import box_distances
 from dutchbook.coherence import coherence_distance, stake_norm_value
-from dutchbook.quotes import as_quotes, find_quote_book, quote_distance
+from dutchbook.quotes import as_quotes, find_quote_book, quote_book, quote_distance
 from reference import (
     box_distance_by_vertices,
     exclusive_outcomes_profit,
@@ -389,3 +389,26 @@ def test_tightest_quotes_and_bounds_for_thirty_outcomes(rng):
     assert (b.lower, b.upper) == (pytest.approx(0.2), pytest.approx(0.6))
     with pytest.raises(IncoherentForecastsError):
         extension_bounds([*names[:20], "x0 & x1"], [0.1] * 20 + [0.5], "x2")
+
+
+def test_no_bet_on_a_side_that_is_not_quoted():
+    """The projection leaves stakes of about 1e-11 there, which have no price."""
+    names = [f"e{i}" for i in range(17)]
+    fs = [*names, "e0 & e1", "e2 | e3", "e4 -> e5"]
+    bid = [None, None, 0.6, 0.6, None, None, 0.28, 0.59, 0.79, None, 0.66, None, 0.4, 0.73]
+    bid += [None, 0.28, None, 0.7001, 0.84, None]
+    ask = [0.7, 0.76, None, 0.6, 0.43, 0.49, 0.28, 0.59, None, 0.76, 0.66, 0.63, None, 0.73]
+    ask += [0.1, 0.28, 0.37, None, None, 0.78]
+    a = audit(fs, quotes=list(zip(bid, ask, strict=True)), stake_norm="l2")
+    assert a.book.profit == pytest.approx(1e-4 / np.sqrt(2), abs=1e-9)
+    assert np.isfinite(a.book.payoffs).all()
+    assert a.book.payoffs.min() >= a.book.profit - 1e-14
+    assert [o.label for o in a.book.orders(a.forecasts, fs)] == ["e0", "e0 & e1"]
+
+
+def test_dust_without_a_price_is_dropped():
+    W = np.array([[1.0, 1.0], [1.0, 0.0], [0.0, 1.0], [0.0, 0.0]])
+    quotes = Quotes(np.array([np.nan, 0.8]), np.array([0.3, np.nan]))
+    book = quote_book(W, quotes, np.array([-1e-6, -1.0]), "l1", np.full(4, 0.25), -1.0)
+    assert book.stakes.tolist() == [0.0, -1.0]
+    np.testing.assert_allclose(book.payoffs, [-0.2, 0.8, -0.2, 0.8])

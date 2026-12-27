@@ -200,7 +200,6 @@ def find_quote_book(
         dist = float(np.linalg.norm(x))
         weights = proj.dense_weights(W)
         stakes = x / dist if dist > tol else np.zeros(m)
-        stakes = np.where(np.isnan(trade_prices(quotes, stakes)), 0.0, stakes)  # rounding dust
         return quote_book(W, quotes, stakes, "l2", weights, tol)
     # variables [u (m), v (m), t]: max t s.t. t ≤ (W - ask) u + (bid - W) v and the stake norm
     worlds = np.hstack([hi - W, W - lo, np.ones((k, 1))])
@@ -241,9 +240,14 @@ def quote_book(
     weights: np.ndarray,
     tol: float = DEFAULT_TOL,
 ) -> DutchBook:
-    """Record of a book with its payoffs; zero stakes when nothing above ``tol`` is certain."""
+    """Record of a book with its payoffs; zero stakes when nothing above ``tol`` is certain.
+
+    A projection leaves rounding dust, also on sides that are not quoted. It is dropped: selling
+    for 0 or buying for 1 never pays, so no payoff falls.
+    """
     k, m = W.shape
-    stakes = np.where(np.abs(stakes) < 1e-12, 0.0, stakes)
+    unquoted = np.isnan(trade_prices(quotes, stakes))
+    stakes = np.where(unquoted | (np.abs(stakes) < 1e-12), 0.0, stakes)
     payoffs = quote_payoffs(W, quotes, stakes)
     profit = float(payoffs.min())
     if profit <= tol:

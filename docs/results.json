@@ -13192,7 +13192,7 @@
      "components": 237,
      "globally_incoherent": 17,
      "share_globally_incoherent": 0.07172995780590717,
-     "mean_global_profit": 0.001095464134975747,
+     "mean_global_profit": 0.0010954641347673082,
      "max_global_profit": 0.04583333333333318,
      "mean_atoms": 14.928270042194093,
      "max_atoms": 30
@@ -13215,7 +13215,7 @@
      "components": 94,
      "globally_incoherent": 3,
      "share_globally_incoherent": 0.031914893617021274,
-     "mean_global_profit": 0.0001329787233113468,
+     "mean_global_profit": 0.00013297872286808441,
      "max_global_profit": 0.006666666666666654,
      "mean_atoms": 17.74468085106383,
      "max_atoms": 30
@@ -13238,8 +13238,8 @@
      "components": 136,
      "globally_incoherent": 17,
      "share_globally_incoherent": 0.125,
-     "mean_global_profit": 0.004511064337962502,
-     "max_global_profit": 0.08833333332933335,
+     "mean_global_profit": 0.004511064336686031,
+     "max_global_profit": 0.08833333330966668,
      "mean_atoms": 14.397058823529411,
      "max_atoms": 30
     },
@@ -13281,8 +13281,8 @@
   "background_knowledge": {
    "instances": 300,
    "contradictions_reported": 26,
-   "max_abs_difference_column_generation_vs_enumeration": 4.800049246966864e-12,
-   "max_abs_error_vs_reference_program": 4.800049246966864e-12,
+   "max_abs_difference_column_generation_vs_enumeration": 3.309996721156949e-11,
+   "max_abs_error_vs_reference_program": 3.309996721156949e-11,
    "min_dominance_margin_admissible_worlds": -8.881784197001252e-16
   },
   "weights": {
@@ -13299,7 +13299,7 @@
    "instances": 100,
    "false_dutch_books_euclidean_stakes": 0,
    "max_change_of_coherent_forecasts_by_repair": 3.0851987631308475e-12,
-   "max_abs_error_profit_exclusive_outcomes": 1.749832917452565e-13,
+   "max_abs_error_profit_exclusive_outcomes": 2.8999372347904284e-13,
    "max_abs_error_tightest_quotes_exclusive_outcomes": 0.0
   }
  }

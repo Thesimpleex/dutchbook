@@ -50,7 +50,7 @@ def quotes_section(rng: np.random.Generator, n: int) -> dict[str, float]:
     n_book = n_tight = 0
     for _ in range(n):
         fs = random_formulas(rng, ATOMS[:2], int(rng.integers(2, 5)))
-        W = world_space(fs).W
+        W = truth_table(2, [predicate(f, ATOMS[:2]) for f in fs])
         bid, ask = random_quotes(rng, W.shape[1])
         a = audit(fs, quotes=Quotes(bid, ask))
         lo, hi = np.nan_to_num(bid, nan=0.0), np.nan_to_num(ask, nan=1.0)
