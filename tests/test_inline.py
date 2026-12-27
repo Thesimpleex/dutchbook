@@ -2,6 +2,9 @@
 
 import csv
 import json
+import os
+import subprocess
+import sys
 
 import numpy as np
 import pytest
@@ -12,6 +15,7 @@ from dutchbook.commands import DEMOS
 from dutchbook.inline import join_tokens, parse_given, parse_item, parse_items
 from dutchbook.logic import parse
 from dutchbook.spec import load_spec, parse_probability, parse_quote, read_forecasts
+from dutchbook.suggest import looks_like_a_typo, read_text
 
 WEEKEND = ("rain = 0.7", "wind = 40%", "rain & wind = 0.55")
 
@@ -119,7 +123,7 @@ def test_check_prints_verdict_conflict_bets_and_repair(capsys):
     assert code == 1
     assert err == ""
     assert "guarantees 0.075" in out
-    assert "these 2 of 3 forecasts cannot all hold" in out
+    assert "these 2 of 3 forecasts cannot both hold" in out
     assert "Guaranteed in every world" in out
     rows = {ln.split("  ")[0]: ln.split() for ln in out.split("Closest coherent")[1].splitlines()}
     assert rows["wind"][-3:] == ["0.40", "0.475", "+0.0750"]
@@ -176,9 +180,10 @@ def test_check_beyond_enumeration(capsys):
     code, out, _ = run(capsys, "check", *items)
     assert code == 1
     assert "these 2 of 25 forecasts" in out
-    code, out, _ = run(capsys, "check", *[f"x{i} = 0.4..0.5" for i in range(24)])
+    code, out, _ = run(capsys, "check", *[f"x{i} = 0.4..0.5" for i in range(24)], "x0 & x1 = ..1")
     assert code == 0
-    assert "up to 22 events" in out
+    assert "NO DUTCH BOOK" in out
+    assert out.splitlines()[-3].split()[-2:] == ["0.00", "0.50"]
 
 
 def test_json_goes_to_stdout_alone_or_to_a_file(tmp_path, capsys):
@@ -189,7 +194,7 @@ def test_json_goes_to_stdout_alone_or_to_a_file(tmp_path, capsys):
     path = tmp_path / "r.json"
     code, out, _ = run(capsys, "check", *WEEKEND, "--json", path)
     assert "INCOHERENT" in out
-    assert json.loads(path.read_text())["given"] == []
+    assert json.loads(path.read_text(encoding="utf-8"))["given"] == []
 
 
 # --- start screen, demo, init ----------------------------------------------------------------
@@ -227,9 +232,11 @@ def test_init_writes_valid_files_and_does_not_overwrite(tmp_path, capsys):
     code, _, err = run(capsys, "init", tmp_path / "new")
     assert code == 2
     assert "already exist" in err
-    assert (tmp_path / "new" / "forecasts.csv").read_text() == "mine"
+    assert (tmp_path / "new" / "forecasts.csv").read_text(encoding="utf-8") == "mine"
     assert run(capsys, "init", tmp_path / "new", "--force")[0] == 0
-    assert (tmp_path / "new" / "forecasts.csv").read_text().startswith("id,forecast")
+    assert (
+        (tmp_path / "new" / "forecasts.csv").read_text(encoding="utf-8").startswith("id,forecast")
+    )
 
 
 # --- files: knowledge, quotes, weights -------------------------------------------------------
@@ -317,6 +324,13 @@ def test_quotes_and_weights_in_a_table(tmp_path, spec_path):
         ("id,forecast,weight\na,0.5,x\n", "could not read the weight"),
         ("id,forecast,wieght\na,0.5,2\n", "unknown column 'wieght'; did you mean 'weight'"),
         ("id,bid,ask\na,0.6,0.5\n", "above the ask"),
+        # a decimal comma adds a column; the forecast would otherwise be read as 0
+        ("id,forecast\na,0,7\n", ":2: the value '7' is beyond the last named column; write dec"),
+        ("id,forecast,\na,0,7\n", ":2: the value '7' is beyond the last named column"),
+        ("id;forecast\na;0.7;x\n", ":2: the value 'x' is beyond.*check the separators"),
+        ("id,forecast,forecast\na,0.5,0.6\n", "'forecast' appears more than once"),
+        ("id,forcast\na,0.5\n", "unknown column 'forcast'; did you mean 'forecast'"),
+        ("name,value\na,0.5\n", "needs the columns id and forecast .*; found name, value"),
     ],
 )
 def test_bad_tables_name_the_line(tmp_path, spec_path, content, message):
@@ -330,9 +344,9 @@ def test_weighted_repair_says_which_score_it_guarantees(tmp_path, spec_path, cap
     argv = ("repair", data, "--spec", spec_path, "--out", out_csv, "--certificate", cert)
     code, out, _ = run(capsys, *argv, "--width", 100)
     assert code == 0
-    assert "weighted Brier score improves by at least" in out
+    assert "the weighted Brier score is at least 0.0720 better in every world" in out
     assert "not for the unweighted Brier score" in out
-    (entry,) = json.loads(cert.read_text())
+    (entry,) = json.loads(cert.read_text(encoding="utf-8"))
     assert entry["scoring"] == "weighted brier"
     assert entry["weights"] == {"a": 1.0, "both": 4.0}
     rows = {r["id"]: r for r in csv.DictReader(out_csv.open())}
@@ -359,7 +373,7 @@ def test_repair_of_quotes_writes_a_file_that_passes_the_audit(tmp_path, spec_pat
     assert run(capsys, "audit", data, "--spec", spec_path)[0] == 1
     code, out, _ = run(capsys, "repair", data, "--spec", spec_path, "--out", fixed)
     assert code == 0
-    assert "Tightest coherent quotes" in out
+    assert "Tightest quotes" in out
     code, out, _ = run(capsys, "audit", fixed, "--spec", spec_path, "--json")
     groups = {g["group"]: g for g in json.loads(out)["groups"]}
     assert groups["x"]["guaranteed_profit"] < 1e-7
@@ -391,7 +405,10 @@ def test_stacked_overview_equals_single_audits(tmp_path, spec_path, capsys, rng,
     code_json, full, _ = run(capsys, *argv, "--json", tmp_path / "a.json")
     assert code == code_json == 1
     assert fast == full
-    payload = {g["group"]: g for g in json.loads((tmp_path / "a.json").read_text())["groups"]}
+    payload = {
+        g["group"]: g
+        for g in json.loads((tmp_path / "a.json").read_text(encoding="utf-8"))["groups"]
+    }
     for s in read_forecasts(data, spec):
         fs = [spec.formula(i) for i in s.ids]
         point = s.values if s.quotes is None else None
@@ -517,10 +534,8 @@ def test_no_table_is_cut_at_80_columns(tmp_path, capsys):
         assert max(len(ln) for ln in lines) <= 80
 
 
+@pytest.mark.skipif(os.name == "nt", reason="a closed pipe is reported differently on Windows")
 def test_files_are_written_when_the_reader_closes_the_pipe(tmp_path):
-    import subprocess
-    import sys
-
     assert main(["init", str(tmp_path)]) == 0
     code = "import sys; from dutchbook.cli import main; sys.exit(main(sys.argv[1:]))"
     files = [str(tmp_path / "forecasts.csv"), "--spec", str(tmp_path / "events.toml")]
@@ -530,5 +545,205 @@ def test_files_are_written_when_the_reader_closes_the_pipe(tmp_path):
     err = process.stderr.read()
     process.stderr.close()
     assert process.wait(timeout=60) == 1
-    assert json.loads((tmp_path / "a.json").read_text())["groups"][0]["coherent"] is False
+    assert (
+        json.loads((tmp_path / "a.json").read_text(encoding="utf-8"))["groups"][0]["coherent"]
+        is False
+    )
     assert b"Traceback" not in err
+
+
+def test_empty_surplus_cells_are_ignored(tmp_path, spec_path):
+    (s,) = read_forecasts(
+        write(tmp_path, "id,forecast,,\na,0.5,,\nb,0.4,,,\n"), load_spec(spec_path)
+    )
+    assert s.values.tolist() == [0.5, 0.4]
+
+
+@pytest.mark.parametrize("table", ['atoms = "x"', "atoms = [1, 2]", "[atoms]\na = [1]"])
+def test_malformed_atoms_are_an_error_message(tmp_path, table):
+    path = tmp_path / "s.toml"
+    rest = '[formulas]\na = "A"\n'
+    path.write_text(f"{table}\n{rest}")
+    with pytest.raises(ValueError, match=r"\[atoms\] must be a table"):
+        load_spec(path)
+
+
+# --- names that look misspelt ----------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("name", "other", "typo"),
+    [
+        ("wnd", "wind", True),
+        ("rian", "rain", True),
+        ("Rain", "rain", True),
+        ("reccesion", "recession", True),
+        ("rain", "wind", False),
+        ("team_1", "team_2", False),
+        ("team_10", "team_9", False),
+        ("planA", "planB", False),
+        ("yes", "yet", False),
+        ("A", "a", False),
+        ("likely", "unlikely", False),
+        ("june_cut", "july_cut", False),
+    ],
+)
+def test_looks_like_a_typo(name, other, typo):
+    assert looks_like_a_typo(name, other) is typo
+    assert looks_like_a_typo(other, name) is typo
+
+
+def test_a_misspelt_event_is_pointed_out(tmp_path, capsys):
+    code, out, err = run(capsys, "check", "rain = 0.7", "wind = 0.4", "rain & wnd = 0.55", "--json")
+    assert code == 0  # three different events: nothing conflicts
+    assert "'wnd' and 'wind' are treated as different events" in err
+    assert json.loads(out)["notes"] == [err.strip().removeprefix("dutchbook: note: ")]
+    # used more than once, or an ordinary set of names: no note
+    assert run(capsys, "check", "wind = .4", "wing = .3", "wind | wing = .5", "wing = .3")[2] == ""
+    assert run(capsys, "check", "team_1 = .4", "team_2 = .3", "north = .1", "south = .2")[2] == ""
+
+
+def test_events_missing_from_the_atoms_table_are_pointed_out(tmp_path, capsys):
+    data = write(tmp_path, "id,forecast\na,0.7\nb,0.4\n")
+    text = '[atoms]\nrain = "r"\nwind = "w"\n[formulas]\na = "rain"\nb = "rain & wnd"\n'
+    spec = write(tmp_path, text, "s.toml")
+    err = run(capsys, "audit", data, "--spec", spec)[2]
+    assert "event 'wnd' is not listed in [atoms]; did you mean 'wind'?" in err
+    spec.write_text(text.replace("wnd", "snow | hail"))
+    err = run(capsys, "audit", data, "--spec", spec)[2]
+    assert "events 'snow', 'hail' are not listed in [atoms]" in err
+    spec.write_text(text.replace("wnd", "wind") + '[knowledge]\nalways = ["wind -> rian"]\n')
+    err = run(capsys, "audit", data, "--spec", spec)[2]
+    assert (
+        "'rian' occurs in the background knowledge but in no forecast; did you mean 'rain'" in err
+    )
+    spec.write_text(text.replace("wnd", "wind"))
+    assert run(capsys, "audit", data, "--spec", spec)[2] == ""
+
+
+# --- output ----------------------------------------------------------------------------------
+
+
+def test_brackets_and_colons_are_printed_as_they_are(tmp_path, capsys):
+    spec = write(
+        tmp_path,
+        'title = "[red]T[/x]"\n[atoms]\nA = "Rain [Munich] [/b] :x:"\n'
+        '[formulas]\n"a[1]" = "A"\n"b[/b]" = "~A"\n',
+        "s.toml",
+    )
+    data = write(tmp_path, "group,id,forecast\n[bold]g,a[1],0.6\n[bold]g,b[/b],0.6\nh,a[1],0.5\n")
+    html = tmp_path / "[x].html"
+    code, out, _ = run(capsys, "audit", data, "--spec", spec, "--html", html)
+    assert code == 1
+    assert "Rain [Munich] [/b] :x:" in out
+    assert "[bold]g" in out
+    assert html.exists()
+    for command in ("repair", "bounds"):
+        extra = ("--formula", "A") if command == "bounds" else ("--out", tmp_path / "[/b].csv")
+        assert "[bold]g" in run(capsys, command, data, "--spec", spec, *extra)[1]
+    code, _, err = run(capsys, "audit", data, "--spec", spec, "--group", "[/x]")
+    assert code == 2
+    assert "[/x]" in err
+
+
+@pytest.mark.parametrize(
+    "option", [("--stake", "-5"), ("--stake", "nan"), ("--stake", "0"), ("--width", "0")]
+)
+def test_stake_and_width_are_validated(capsys, option):
+    with pytest.raises(SystemExit) as exc:
+        main(["check", *WEEKEND, *option])
+    assert exc.value.code == 2
+    assert f"argument {option[0]}: '{option[1]}' is not a" in capsys.readouterr().err
+
+
+def test_errors_of_the_argument_parser_are_specific(capsys):
+    cases = {
+        (
+            "audit",
+            "--json",
+            "f.csv",
+            "--spec",
+            "e.toml",
+        ): "--json took 'f.csv' as the file",
+        ("audit", "--spec", "e.toml"): "the CSV file with the forecasts is missing",
+        ("demo", "--json"): "unknown argument '--json' (see dutchbook demo --help)",
+        ("check", "a = .5", "--jsn"): "did you mean '--json'?",
+    }
+    for argv, message in cases.items():
+        with pytest.raises(SystemExit):
+            main(list(argv))
+        assert message in capsys.readouterr().err
+
+
+def test_a_missing_file_only_suggests_a_similar_name(tmp_path):
+    write(tmp_path, "x", "t.csv")
+    write(tmp_path, "x", "forecasts.csv")
+    with pytest.raises(FileNotFoundError, match=r"did you mean .*forecasts\.csv"):
+        read_text(tmp_path / "forecast.csv")
+    with pytest.raises(FileNotFoundError, match="check the path"):
+        read_text(tmp_path / "nope.csv")
+
+
+def test_a_small_conflict_is_not_printed_as_zero(capsys):
+    items = ("A = 0.333", "B = 0.333", "C = 0.333")
+    code, out, _ = run(capsys, "check", *items, "--exactly-one", "A,B,C")
+    assert code == 1
+    assert "guarantees 0.00033 per unit" in out
+    assert "within rounding of the inputs: changes of at most 0.00033 remove it" in out
+    assert "+0.00033" in out.split("Guaranteed in every world")[1]
+    assert max(len(line) for line in out.splitlines()) <= 80
+    assert "within rounding" not in run(capsys, "check", *WEEKEND)[1]
+
+
+def test_numbers_of_the_repair_agree_with_each_other(tmp_path, capsys):
+    run(capsys, "init", tmp_path)
+    files = (tmp_path / "forecasts.csv", "--spec", tmp_path / "events.toml")
+    code, out, _ = run(capsys, "repair", *files, "--certificate", tmp_path / "c.json")
+    assert code == 0
+    assert "IMPROVED" in out
+    assert f"Certificate written to {tmp_path / 'c.json'}" in out
+    worst = [ln.split() for ln in out.splitlines() if "≥" in ln]
+    assert min(row[-3] for row in worst) == worst[0][-1]  # smallest improvement = guarantee
+
+
+def test_quotes_get_a_verdict_of_their_own(tmp_path, spec_path, capsys):
+    code, out, _ = run(capsys, "check", "A = 0.5..0.9", "A & B = 0.6..0.7")
+    assert code == 0
+    assert "NO DUTCH BOOK" in out
+    assert "COHERENT" not in out
+    row = next(ln for ln in out.split("Tightest quotes")[1].splitlines() if ln.startswith("A "))
+    assert row.split() == ["A", "0.50", "0.90", "0.60", "0.90"]
+    data = write(tmp_path, "group,id,forecast\nx,a,0.5..0.6\ny,a,0.5\n")
+    lines = run(capsys, "audit", data, "--spec", spec_path)[1].splitlines()
+    assert "no Dutch book" in next(ln for ln in lines if ln.startswith("x "))
+    assert "coherent" in next(ln for ln in lines if ln.startswith("y "))
+
+
+def test_counts_are_singular_for_one(tmp_path, capsys):
+    spec = write(tmp_path, '[formulas]\na = "A"\n', "s.toml")
+    out = run(capsys, "audit", write(tmp_path, "id,forecast\na,0.5\n"), "--spec", spec)[1]
+    assert "1 forecast  ·  1 basic event  ·  2 worlds" in out
+
+
+def test_generated_worlds_show_only_the_events_of_the_bets(capsys):
+    items = [f"x{i} = 0.5" for i in range(20)] + ["x0 & x1 = 0.7"]
+    _, out, _ = run(capsys, "check", *items, "--stake", "100")
+    assert "guarantees 10.000 with total stake at most 100" in out
+    table = out.split("Net payoff in the generated worlds")[1].split("certified")[0]
+    assert "x0 ∧" in table
+    assert "x2" not in table
+
+
+@pytest.mark.parametrize("as_json", [False, True])
+def test_output_that_cannot_encode_the_symbols(as_json):
+    """Redirected output on Windows often uses cp1252, which has no logical symbols."""
+    argv = [sys.executable, "-m", "dutchbook.cli", "check", *WEEKEND, *["--json"] * as_json]
+    env = {**os.environ, "PYTHONIOENCODING": "cp1252"}
+    done = subprocess.run(argv, capture_output=True, env=env, check=False)
+    assert done.returncode == 1, done.stderr
+    text = done.stdout.decode("cp1252")
+    if as_json:
+        assert json.loads(text)["groups"][0]["conflict"]["ids"] == ["wind", "rain & wind"]
+    else:
+        assert "rain & wind" in text
+        assert "?" not in text

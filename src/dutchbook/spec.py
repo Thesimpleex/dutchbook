@@ -33,7 +33,7 @@ from __future__ import annotations
 import csv
 import io
 import tomllib
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -98,10 +98,19 @@ def load_spec(path: str | Path) -> Spec:
             f'{path}: missing or empty [formulas] table; add lines such as  both = "A & B"'
         )
     formulas = [_formula(path, f"formula {ident!r}", text) for ident, text in raw.items()]
-    atoms = {str(k): str(v) for k, v in (data.get("atoms") or {}).items()}
+    atoms = _descriptions(path, data.get("atoms", {}))
     given = _knowledge(path, data.get("knowledge") or {})
     ids = tuple(str(ident) for ident in raw)
     return Spec(ids, tuple(formulas), str(data.get("title", "")), atoms, given)
+
+
+def _descriptions(path: str | Path, table: Any) -> dict[str, str]:
+    """Descriptions of the ``[atoms]`` table."""
+    if not isinstance(table, Mapping) or any(isinstance(v, (dict, list)) for v in table.values()):
+        raise ValueError(
+            f'{path}: [atoms] must be a table with lines such as  rain = "It rains on Saturday"'
+        )
+    return {str(k): str(v) for k, v in table.items()}
 
 
 def _formula(path: str | Path, where: str, text: Any) -> Formula:
@@ -185,15 +194,42 @@ def parse_quote(text: str) -> tuple[float, float]:
     return bid, ask
 
 
-def _reader(path: str | Path) -> tuple[csv.DictReader[str], list[str]]:
-    """CSV reader with normalised header; commas, semicolons and tabs separate columns."""
+def _table(path: str | Path) -> tuple[list[str], Iterator[tuple[int, dict[str, str]]]]:
+    """Normalised header and the non-empty rows with their line numbers.
+
+    Commas, semicolons and tabs separate columns. A row with a value beyond the header is an
+    error: a decimal comma in a comma-separated file (``rain,0,7``) would otherwise read as 0.
+    """
     text = read_text(path)
     first = next((line for line in text.splitlines() if line.strip()), "")
     delimiter = max(",;\t", key=first.count)
-    reader = csv.DictReader(io.StringIO(text, newline=""), delimiter=delimiter)
-    header = [(h or "").strip().lower() for h in (reader.fieldnames or [])]
-    reader.fieldnames = header
-    return reader, header
+    reader = csv.reader(io.StringIO(text, newline=""), delimiter=delimiter)
+    header = [cell.strip().lower() for cell in next((r for r in reader if any(r)), [])]
+    for name in header:
+        if name and header.count(name) > 1:
+            raise ValueError(f"{path}: the column {name!r} appears more than once")
+
+    def rows() -> Iterator[tuple[int, dict[str, str]]]:
+        for cells in reader:
+            row: dict[str, str] = {}
+            for k, cell in enumerate(cells):
+                value = cell.strip()
+                if value and (k >= len(header) or not header[k]):
+                    fix = (
+                        "write decimals with a point (0.7) or separate the columns with semicolons"
+                        if delimiter == ","
+                        else "check the separators"
+                    )
+                    raise ValueError(
+                        f"{path}:{reader.line_num}: the value {value!r} is beyond the last named "
+                        f"column; {fix}"
+                    )
+                if k < len(header):
+                    row[header[k]] = value
+            if any(row.values()):
+                yield reader.line_num, row
+
+    return header, rows()
 
 
 def read_forecasts(path: str | Path, spec: Spec) -> list[ForecastSet]:
@@ -201,22 +237,20 @@ def read_forecasts(path: str | Path, spec: Spec) -> list[ForecastSet]:
 
     Only the formulas a group actually forecast are audited, in specification order.
     """
-    reader, header = _reader(path)
-    if "id" not in header or not {"forecast", "bid", "ask"} & set(header):
-        raise ValueError(
-            f"{path}: needs the columns 'id' and 'forecast' (or 'bid' and 'ask'), found {header}"
-        )
+    header, table = _table(path)
     for name in header:
         hit = closest(name, [c for c in COLUMNS if c not in header], 0.8)
         if name not in COLUMNS and hit:
             raise ValueError(f"{path}: unknown column {name!r}; did you mean {hit!r}?")
+    if "id" not in header or not {"forecast", "bid", "ask"} & set(header):
+        found = ", ".join(name for name in header if name) or "an empty file"
+        raise ValueError(
+            f"{path}: needs the columns id and forecast (or bid and ask); found {found}"
+        )
     groups: dict[str, dict[str, tuple[float, float, float]]] = {}
-    for raw in reader:
-        row = {k: (v or "").strip() for k, v in raw.items() if isinstance(k, str)}
-        if not any(row.values()):
-            continue
-        where = f"{path}:{reader.line_num}"
-        ident = row["id"]
+    for line, row in table:
+        where = f"{path}:{line}"
+        ident = row.get("id", "")
         if ident not in spec.ids:
             raise ValueError(
                 f"{where}: id {ident!r} is not defined in the specification"

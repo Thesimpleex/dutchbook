@@ -157,7 +157,7 @@ def snapshot_manifest_path(raw_dir: str | Path = DEFAULT_RAW_DIR) -> Path:
 def read_manifest(raw_dir: str | Path = DEFAULT_RAW_DIR) -> dict[str, Any]:
     """Pinned description of the downloaded snapshot (empty dict if none)."""
     path = snapshot_manifest_path(raw_dir)
-    return json.loads(path.read_text()) if path.exists() else {}
+    return json.loads(path.read_text(encoding="utf-8")) if path.exists() else {}
 
 
 def _sha256(path: Path) -> str:
@@ -225,7 +225,7 @@ def download_snapshot(
         "sha256": _sha256(target),
         "license": "CC BY-SA 4.0",
     }
-    snapshot_manifest_path(raw).write_text(json.dumps(manifest, indent=2) + "\n")
+    snapshot_manifest_path(raw).write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
     return manifest
 
 
@@ -246,7 +246,7 @@ def download_question_set(round_date: str, raw_dir: str | Path = DEFAULT_RAW_DIR
 def question_texts(round_date: str, pair: str, raw_dir: str | Path = DEFAULT_RAW_DIR) -> list[str]:
     """Texts of the two questions of a pair (downloads the round's question set if needed)."""
     path = download_question_set(round_date, raw_dir)
-    data = json.loads(path.read_text())
+    data = json.loads(path.read_text(encoding="utf-8"))
     ids = pair.split("|")
     texts: dict[str, str] = {}
     for question in data["questions"]:

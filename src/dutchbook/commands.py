@@ -7,6 +7,7 @@ import csv
 import json
 import math
 import sys
+from collections import Counter
 from collections.abc import Sequence
 from contextlib import AbstractContextManager, nullcontext
 from dataclasses import dataclass, replace
@@ -26,7 +27,6 @@ from dutchbook.conflict import Conflict, conflicts, minimal_conflict
 from dutchbook.extension import ExtensionBounds, extension_bounds
 from dutchbook.inline import parse_given, parse_items
 from dutchbook.logic import (
-    MAX_ATOMS,
     Formula,
     WorldSpace,
     as_formula,
@@ -35,14 +35,11 @@ from dutchbook.logic import (
     world_space,
 )
 from dutchbook.projection import box_gap, euclidean_projection
-from dutchbook.quotes import (
-    CoherentQuotes,
-    IncoherentForecastsError,
-    coherent_quotes,
-    find_quote_book,
-)
+from dutchbook.quotes import IncoherentForecastsError, find_quote_book
 from dutchbook.render import (
+    count,
     fixed,
+    gain,
     group_table,
     header_line,
     make_console,
@@ -54,15 +51,12 @@ from dutchbook.render import (
     render_repair,
     render_repaired,
     simple_table,
+    stake_bound,
 )
 from dutchbook.spec import ForecastSet, Spec, load_spec, read_forecasts
-from dutchbook.suggest import closest, did_you_mean
+from dutchbook.suggest import closest, did_you_mean, looks_like_a_typo
+from dutchbook.tighten import CoherentQuotes, coherent_quotes
 
-NORM_TEXT = {
-    "l1": "total stake at most 1",
-    "linf": "each stake at most 1",
-    "l2": "Euclidean stake norm at most 1",
-}
 DEMOS = ("weekend", "election", "market")
 
 
@@ -106,7 +100,8 @@ def _emit(target: str | None, payload: dict[str, Any]) -> None:
     """Write ``payload`` for ``--json``: to standard output or to a file."""
     if target is None:
         return
-    text = json.dumps(_plain(payload), indent=2, allow_nan=False, ensure_ascii=False) + "\n"
+    ascii_only = target == STDOUT  # a redirected output need not be able to encode the rest
+    text = json.dumps(_plain(payload), indent=2, allow_nan=False, ensure_ascii=ascii_only) + "\n"
     if target == STDOUT:
         sys.stdout.write(text)
     else:
@@ -120,6 +115,7 @@ class Job:
     spec: Spec
     sets: list[ForecastSet]
     source: str
+    notes: tuple[str, ...] = ()
 
     @property
     def given(self) -> tuple[Formula, ...]:
@@ -142,23 +138,55 @@ def _load(args: argparse.Namespace) -> Job:
                 f"no forecast set named {args.group!r}" + did_you_mean(args.group, names)
             )
         sets = [s for s in sets if s.group == args.group]
-    return Job(_with_knowledge(spec, args), sets, args.forecasts.name)
+    return _job(spec, sets, args.forecasts.name, args)
 
 
-def _with_knowledge(spec: Spec, args: argparse.Namespace) -> Spec:
-    """Add the knowledge given as options; note events that no forecast mentions."""
+def _job(spec: Spec, sets: list[ForecastSet], source: str, args: argparse.Namespace) -> Job:
+    """Add the knowledge given as options and point out event names that look misspelt."""
     extra = parse_given(args.given, args.exactly_one, args.at_most_one)
-    used = collect_atoms([*spec.formulas, *spec.given])
-    for name in collect_atoms(extra):
-        if name not in used and name not in spec.atoms:
-            hit = closest(name, used)
+    spec = replace(spec, given=(*spec.given, *extra))
+    notes = _name_notes(spec)
+    for note in notes:
+        print(f"dutchbook: note: {note}", file=sys.stderr)
+    return Job(spec, sets, source, tuple(notes))
+
+
+def _name_notes(spec: Spec) -> list[str]:
+    """Events that may be misspelt: a new name is a new event, which can hide a conflict."""
+    forecast = collect_atoms(spec.formulas)
+    names = collect_atoms([*spec.formulas, *spec.given])
+    uses = Counter(a for f in (*spec.formulas, *spec.given) for a in f.atoms())
+    notes, unlisted = [], []
+    for k, name in enumerate(names):
+        if name in spec.atoms:
+            continue
+        if name not in forecast:
+            hit = closest(name, [*forecast, *spec.atoms])
             hint = f"; did you mean '{hit}'?" if hit else ""
-            print(
-                f"dutchbook: note: event '{name}' occurs in the background knowledge but in no "
-                f"forecast{hint}",
-                file=sys.stderr,
+            notes.append(
+                f"event '{name}' occurs in the background knowledge but in no forecast{hint}"
             )
-    return replace(spec, given=(*spec.given, *extra))
+        elif hit := next((a for a in spec.atoms if looks_like_a_typo(name, a)), None):
+            notes.append(f"event '{name}' is not listed in [atoms]; did you mean '{hit}'?")
+        elif spec.atoms:
+            unlisted.append(f"'{name}'")
+        elif uses[name] == 1:
+            similar = (
+                a
+                for i, a in enumerate(names)
+                if (uses[a] > 1 or i < k) and looks_like_a_typo(name, a)
+            )
+            if hit := next(similar, None):
+                notes.append(
+                    f"'{name}' and '{hit}' are treated as different events; if they are the same, "
+                    "correct the spelling"
+                )
+    if unlisted:
+        shown = ", ".join(unlisted[:5]) + (f" and {len(unlisted) - 5} more" * (len(unlisted) > 5))
+        what = "event" if len(unlisted) == 1 else "events"
+        verb = "is" if len(unlisted) == 1 else "are"
+        notes.append(f"{what} {shown} {verb} not listed in [atoms]; check the spelling")
+    return notes
 
 
 def _audit_one(job: Job, s: ForecastSet, stake_norm: Any, method: Any) -> Audit:
@@ -199,10 +227,6 @@ def _tighten(job: Job, s: ForecastSet) -> CoherentQuotes:
     return coherent_quotes(job.formulas(s), s.quotes, given=job.given, widen=True)
 
 
-def _enumerable(job: Job, s: ForecastSet) -> bool:
-    return len(collect_atoms([*job.formulas(s), *job.given])) <= MAX_ATOMS
-
-
 # --- machine-readable results ----------------------------------------------------------------
 
 
@@ -223,6 +247,7 @@ def _audit_json(
         "stake_norm": stake_norm,
         "guaranteed_profit": a.book.profit * scale,
         "distances": a.distances,
+        "all_worlds_listed": a.exhaustive,
         "forecasts": dict(zip(ids, a.forecasts, strict=True)),
         **_side(s),
         "conflict": {
@@ -253,9 +278,10 @@ def _certificate_json(s: ForecastSet, rep: Repair) -> dict[str, Any]:
         "divergence": rep.divergence,
         "scoring": c.scoring,
         "guaranteed_improvement": c.divergence,
-        "min_improvement": c.min_improvement,
+        "min_improvement": rep.guaranteed_improvement,
         "duality_gap": c.gap,
         "holds": c.holds,
+        "all_worlds_listed": rep.exhaustive,
     }
     if c.weights is not None:
         out["scoring"] = "weighted brier"
@@ -291,9 +317,8 @@ def cmd_check(args: argparse.Namespace, console: Console) -> int:
             '"rain & wind = 0.8"'
         )
     spec, forecasts = parse_items(args.items)
-    job = Job(_with_knowledge(spec, args), [forecasts], "command line")
-    n = len(forecasts.ids)
-    header_line(console, "dutchbook check", [f"{n} forecast{'s' if n != 1 else ''}"])
+    job = _job(spec, [forecasts], "command line", args)
+    header_line(console, "dutchbook check", [count(len(forecasts.ids), "forecast")])
     return _full_check(job, args, console)
 
 
@@ -318,14 +343,13 @@ def _full_check(job: Job, args: argparse.Namespace, console: Console) -> int:
             render_repaired(console, rep)
         entry["repaired"] = dict(zip(s.ids, rep.repaired, strict=True))
         entry["guaranteed_brier_improvement"] = rep.certificate.divergence
-    elif _enumerable(job, s):
+    else:
         tight = _tighten(job, s)
         render_quotes(console, result.labels, tight)
         entry.update(_tight_json(s, tight))
-    else:
-        console.print(f"\ntightest quotes are computed for up to {MAX_ATOMS} events", style="dim")
     payload = {
         "source": job.source,
+        "notes": job.notes,
         "stake_norm": args.stake_norm,
         "scale": args.stake,
         "given": [f.ascii() for f in job.given],
@@ -470,6 +494,7 @@ class Row:
     forecasts: int
     profit: float
     distance: float
+    quoted: bool
 
 
 def _distances(
@@ -531,7 +556,13 @@ def cmd_audit(args: argparse.Namespace, console: Console) -> int:
         dists = _distances(job, shapes, () if args.stake_norm == "l2" else (norm,))
         key = "l2" if args.stake_norm == "l2" else norm
         rows = [
-            Row(s.group, len(s.ids), d[key] if d[key] > DEFAULT_TOL else 0.0, d["l2"])
+            Row(
+                s.group,
+                len(s.ids),
+                d[key] if d[key] > DEFAULT_TOL else 0.0,
+                d["l2"],
+                s.quotes is not None,
+            )
             for s, d in zip(job.sets, dists, strict=True)
         ]
     else:
@@ -540,7 +571,7 @@ def cmd_audit(args: argparse.Namespace, console: Console) -> int:
         else:
             results = [_audit_one(job, s, args.stake_norm, args.method) for s in job.sets]
         rows = [
-            Row(s.group, len(s.ids), a.book.profit, a.distances["l2"])
+            Row(s.group, len(s.ids), a.book.profit, a.distances["l2"], s.quotes is not None)
             for s, a in zip(job.sets, results, strict=True)
         ]
     profits = np.round([r.profit for r in rows], 10)  # ties go to the first set in the file
@@ -576,7 +607,7 @@ def cmd_audit(args: argparse.Namespace, console: Console) -> int:
             title=job.spec.title or "Coherence audit",
             source=args.forecasts.name,
             descriptions=job.spec.atoms,
-            stake_norm_text=NORM_TEXT[args.stake_norm],
+            stake_norm_text=stake_bound(args.stake_norm, args.stake),
             scale=args.stake,
             conflict=conflict,
         )
@@ -589,6 +620,7 @@ def cmd_audit(args: argparse.Namespace, console: Console) -> int:
         ]
         payload = {
             "source": args.forecasts.name,
+            "notes": job.notes,
             "stake_norm": args.stake_norm,
             "scale": args.stake,
             "given": [f.ascii() for f in job.given],
@@ -600,22 +632,24 @@ def cmd_audit(args: argparse.Namespace, console: Console) -> int:
 
 def _counts(job: Job, a: Audit | Repair) -> list[str]:
     if len(job.sets) > 1:
-        return [f"{len(job.sets)} forecast sets"]
-    out = [f"{len(a.labels)} forecasts", f"{len(a.space.atoms)} atoms"]
-    if getattr(a, "exhaustive", True):
-        out.append(f"{a.space.W.shape[0]} worlds")
+        return [count(len(job.sets), "forecast set")]
+    out = [count(len(a.labels), "forecast"), count(len(a.space.atoms), "basic event")]
+    if a.exhaustive:
+        out.append(count(a.space.W.shape[0], "world"))
     return out
 
 
 def _summary_table(rows: Sequence[Row], scale: float) -> Any:
     table = group_table()
     table.add_column("Forecasts", justify="right", no_wrap=True)
-    table.add_column("Status")
-    table.add_column("Guaranteed profit", justify="right", no_wrap=True)
-    table.add_column("Euclidean distance", justify="right", no_wrap=True)
+    table.add_column("Status", no_wrap=True)
+    table.add_column("Guaranteed\nprofit", justify="right", no_wrap=True)
+    table.add_column("Euclidean\ndistance", justify="right", no_wrap=True)
     for r in rows:
-        status = Text("incoherent", "red") if r.profit > 0 else Text("coherent", "green")
-        cells = (fixed(r.profit * scale), fixed(r.distance))
+        bad = r.profit > 0
+        good = "no Dutch book" if r.quoted else "coherent"
+        status = Text("incoherent", "red") if bad else Text(good, "green")
+        cells = (fixed(r.profit * scale), fixed(r.distance if bad else 0.0))
         table.add_row(r.group, str(r.forecasts), status, *cells)
     return table
 
@@ -637,9 +671,9 @@ def cmd_repair(args: argparse.Namespace, console: Console) -> int:
     spreads = [(s, t) for s, t in done if isinstance(t, CoherentQuotes)]
     kind = "Brier projection" if args.divergence == "brier" else "KL projection"
     if len(done) > 1:
-        info = [f"{len(done)} forecast sets"]
+        info = [count(len(done), "forecast set")]
     else:
-        info = [f"{len(done[0][0].ids)} forecasts", f"{done[0][1].space.W.shape[0]} worlds"]
+        info = _counts(job, points[0][1]) if points else [count(len(done[0][0].ids), "quote")]
     kinds = ([kind] if points else []) + (["tightest quotes"] if spreads else [])
     header_line(console, "dutchbook repair", [args.forecasts.name, *kinds, *info])
     render_knowledge(console, job.given)
@@ -654,6 +688,10 @@ def cmd_repair(args: argparse.Namespace, console: Console) -> int:
         entries = [_certificate_json(s, r) for s, r in points]
         entries += [{"group": s.group, **_tight_json(s, t)} for s, t in spreads]
         _write_text(args.certificate, json.dumps(_plain(entries), indent=2) + "\n")
+        gap = "" if args.out else "\n"
+        console.print(
+            f"{gap}Certificate written to {args.certificate}", style="dim", soft_wrap=True
+        )
     if args.json is not None:
         groups = []
         for s, r in done:
@@ -666,6 +704,7 @@ def cmd_repair(args: argparse.Namespace, console: Console) -> int:
             groups.append(entry)
         payload = {
             "source": args.forecasts.name,
+            "notes": job.notes,
             "divergence": args.divergence,
             "given": [f.ascii() for f in job.given],
             "groups": groups,
@@ -686,7 +725,9 @@ def _repair_points(
         for s, rep in ranked:
             c = rep.certificate
             ok = Text("holds", "green") if c.holds else Text("VIOLATED", "bold red")
-            table.add_row(s.group, f"{c.divergence:.4f}", f"{c.min_improvement:.4f}", ok)
+            table.add_row(
+                s.group, gain(c.divergence), gain(max(rep.guaranteed_improvement, 0.0)), ok
+            )
         console.print()
         console.print(table)
     worst_set, worst = ranked[0]
@@ -709,7 +750,7 @@ def _repair_spreads(
         table = group_table()
         table.add_column("Widening needed", justify="right", no_wrap=True)
         for s, t in ranked:
-            table.add_row(s.group, f"{t.widening:.4f}")
+            table.add_row(s.group, fixed(t.widening, 4))
         console.print()
         console.print(table)
     worst_set, worst = ranked[0]
@@ -784,7 +825,7 @@ def cmd_bounds(args: argparse.Namespace, console: Console) -> int:
             console.print(Text(f"INCOHERENT  {only}", style="bold red"))
         else:
             header_line(
-                console, "dutchbook bounds", [args.forecasts.name, f"{len(s.ids)} forecasts"]
+                console, "dutchbook bounds", [args.forecasts.name, count(len(s.ids), "forecast")]
             )
             render_knowledge(console, job.given)
             render_bounds(console, args.formula, only, s.ids)
@@ -808,6 +849,7 @@ def cmd_bounds(args: argparse.Namespace, console: Console) -> int:
         )
     payload = {
         "source": args.forecasts.name,
+        "notes": job.notes,
         "formula": target.ascii(),
         "given": [f.ascii() for f in job.given],
         "groups": groups,

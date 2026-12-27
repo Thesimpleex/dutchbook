@@ -1,5 +1,6 @@
 import csv
 import json
+import re
 from html.parser import HTMLParser
 from pathlib import Path
 
@@ -149,16 +150,16 @@ def test_audit_json_html_and_stake_scaling(files, tmp_path, capsys):
         100,
     )
     assert code == 1
-    payload = json.loads(js.read_text())
+    payload = json.loads(js.read_text(encoding="utf-8"))
     group = {g["group"]: g for g in payload["groups"]}["fallacy"]
     assert group["guaranteed_profit"] == pytest.approx(10.0)
     assert not group["coherent"]
     assert {o["side"] for o in group["orders"]} == {"BUY", "SELL"}
     assert all(w["net_payoff"] >= 10.0 - 1e-6 for w in group["payoffs"])
-    html = page.read_text()
+    html = page.read_text(encoding="utf-8")
     assert html.startswith("<!doctype html>")
     assert "fallacy" in html
-    assert "Coherence leaderboard" in html
+    assert "Guaranteed profit by forecast set" in html
 
     class Check(HTMLParser):
         def __init__(self):
@@ -187,8 +188,8 @@ def test_html_report_of_quotes_with_knowledge(tmp_path, capsys):
     data.write_text("id,bid,ask\na,0.20,0.25\nboth,0.40,0.50\n")
     code, _, _ = run(capsys, "audit", data, "--spec", spec, "--html", page)
     assert code == 1
-    html = page.read_text()
-    assert "a bettor gains 0.075 whatever happens" in html
+    html = page.read_text(encoding="utf-8")
+    assert "A bettor gains 0.075 whatever happens" in html
     assert "buy at the ask and sell at the bid" in html
     assert "Known in advance: B → A" in html
     assert "bid 0.40" in html
@@ -233,13 +234,13 @@ def test_repair_writes_a_coherent_file_and_certificate(files, tmp_path, capsys):
         100,
     )
     assert code == 0
-    assert "DOMINATED" in out
+    assert "IMPROVED" in out
     rows = list(csv.DictReader(out_csv.open()))
     assert {r["group"] for r in rows} == {"fallacy", "sound"}
     # the repaired file passes the audit
     code, _, _ = run(capsys, "audit", out_csv, "--spec", spec)
     assert code == 0
-    certificate = {c["group"]: c for c in json.loads(cert.read_text())}
+    certificate = {c["group"]: c for c in json.loads(cert.read_text(encoding="utf-8"))}
     assert certificate["fallacy"]["holds"]
     assert (
         certificate["fallacy"]["min_improvement"]
@@ -333,7 +334,7 @@ def test_forecastbench_command_on_a_local_snapshot(snapshot_tar, tmp_path, capsy
     assert "Model-A (zero shot)" in out
     assert "Model-B (zero shot)" in out
     assert "Always 0.5" not in out
-    html = page.read_text()
+    html = page.read_text(encoding="utf-8")
     assert "Mean guaranteed profit per model configuration" in html
     assert "separate prompt" in html
     code, out, err = run(capsys, *argv[:-4], "--json")
@@ -401,4 +402,74 @@ def test_column_generation_method_on_the_command_line(files, capsys):
         100,
     )
     assert code == 0
-    assert "DOMINATED" in out
+    assert "IMPROVED" in out
+
+
+# --- report ----------------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("norm", ["l1", "linf", "l2"])
+def test_report_with_generated_worlds(files, tmp_path, capsys, norm):
+    spec, data = files
+    page = tmp_path / "a.html"
+    argv = ("audit", data, "--spec", spec, "--group", "fallacy", "--stake-norm", norm)
+    code, _, err = run(capsys, *argv, "--method", "column-generation", "--html", page)
+    assert code == 1, err
+    html = page.read_text(encoding="utf-8")
+    assert "Net payoff in the generated worlds" in html
+    assert "Net payoff in every world" not in html
+
+
+def test_report_says_what_the_terminal_says(files, tmp_path, capsys):
+    spec, data = files
+    page = tmp_path / "a.html"
+    run(capsys, "audit", data, "--spec", spec, "--stake", 100, "--html", page)
+    html = page.read_text(encoding="utf-8")
+    assert "a set of bets at the stated prices that wins in every possible outcome" in html
+    assert "loses" not in html
+    assert "total stake at most 100" in html
+    assert "total stake at most 1)" not in html
+    assert "Largest first" in html
+    table = html.split("All forecast sets")[1]
+    assert table.index("fallacy") < table.index("sound")
+    out = run(capsys, "audit", data, "--spec", spec, "--group", "fallacy", "--stake", 100)[1]
+    assert "guarantees 10.000 with total stake at most 100" in out
+
+
+@pytest.mark.parametrize(
+    ("items", "sentence"),
+    [
+        (("A & ~A = 0.2", "B = 0.5"), "This forecast is impossible on its own."),
+        (("A = 0.4", "A & B = 0.5"), "The 2 forecasts cannot both hold."),
+        (("A = 0.4", "A & B = 0.5", "C = 0.1"), "These 2 of 3 forecasts cannot both hold."),
+        (("A = 0.5", "B = 0.5", "A | B = 0.1"), "cannot"),
+    ],
+)
+def test_conflict_sentence_of_the_report(tmp_path, items, sentence):
+    from dutchbook import audit, minimal_conflict
+    from dutchbook.inline import parse_items
+    from dutchbook.report import audit_report_html
+
+    spec, s = parse_items(items)
+    a = audit(spec.formulas, s.values)
+    html = audit_report_html([("x", a)], conflict=minimal_conflict(spec.formulas, s.values))
+    assert sentence in html
+
+
+def test_repair_reports_a_tiny_conflict(tmp_path, capsys):
+    """The squared distance is 1e-14 here, the audit still finds a book."""
+    spec, data = tmp_path / "s.toml", tmp_path / "f.csv"
+    spec.write_text('[formulas]\na = "A"\nb = "A & B"\n')
+    data.write_text("id,forecast\na,0.3\nb,0.3000001\n")
+    assert run(capsys, "audit", data, "--spec", spec)[0] == 1
+    out = run(capsys, "repair", data, "--spec", spec)[1]
+    assert "nothing to repair" not in out
+    assert re.search(r"IMPROVED .* at least [45]\.\de-15 better", " ".join(out.split()))
+
+
+def test_kl_repair_states_what_it_compares_with(tmp_path, capsys):
+    spec, data = tmp_path / "s.toml", tmp_path / "f.csv"
+    spec.write_text('[formulas]\na = "A"\nb = "A & B"\n')
+    data.write_text("id,forecast\na,0\nb,0.3\n")
+    out = run(capsys, "repair", data, "--spec", spec, "--divergence", "kl")[1]
+    assert "compared with the given forecasts limited to 1e-06.." in out

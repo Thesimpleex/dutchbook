@@ -106,7 +106,7 @@ def test_download_pins_the_snapshot_and_skips_unchanged(tmp_path, monkeypatch):
     assert len(manifest["sha256"]) == 64
     assert manifest["license"] == "CC BY-SA 4.0"
     assert seen[-1] == (3000, 3000)
-    assert json.loads((tmp_path / "manifest.json").read_text()) == manifest
+    assert json.loads((tmp_path / "manifest.json").read_text(encoding="utf-8")) == manifest
     assert fb.snapshot_digest(tmp_path) == manifest["sha256"]
     # unchanged remote: only a HEAD request
     calls.clear()

@@ -15,7 +15,17 @@ from typing import Any
 from dutchbook import __version__
 from dutchbook.audit import Audit
 from dutchbook.conflict import Conflict
-from dutchbook.render import fixed, price, signed, stated
+from dutchbook.render import (
+    conflict_text,
+    count,
+    fixed,
+    payoff_digits,
+    price,
+    rounding_note,
+    signed,
+    stated,
+    world_names,
+)
 
 _CSS = """
 :root { --ink:#111111; --ink2:#3d3d3d; --muted:#6b6b6b; --grid:#e8e8e8; --rule:#d9d9d9;
@@ -71,7 +81,7 @@ code { font:12.5px ui-monospace, "SF Mono", Menlo, monospace; }
   h2, h3 { break-after:avoid; } }
 @media (max-width: 760px) { main { padding:40px 22px 56px; } h1 { font-size:31px; }
   h2 { font-size:22px; } .keyfigs { grid-template-columns:1fr 1fr !important; }
-  .kf .v { font-size:27px; } .scroll table, .scroll .chart { min-width:620px; } }
+  .kf .v { font-size:27px; } .scroll .wide, .scroll .chart { min-width:620px; } }
 """
 
 
@@ -196,9 +206,11 @@ def events_list(descriptions: Mapping[str, str], atoms: Sequence[str]) -> str:
 
 
 def _table(head: str, rows: str) -> str:
+    """A table; with more than three columns it scrolls sideways on a small screen."""
+    wide = ' class="wide"' if head.count("<th") > 3 else ""
     return (
-        f'<div class="scroll"><table><thead><tr>{head}</tr></thead><tbody>{rows}</tbody></table>'
-        "</div>"
+        f'<div class="scroll"><table{wide}><thead><tr>{head}</tr></thead><tbody>{rows}</tbody>'
+        "</table></div>"
     )
 
 
@@ -219,25 +231,28 @@ def book_table(audit: Audit, scale: float = 1.0) -> str:
     )
     show_bets = len(orders) <= 6
     head = "".join(f'<th class="n">#{k + 1}</th>' for k in range(len(orders))) if show_bets else ""
+    digits = payoff_digits(book.profit * scale)
     rows = []
-    for w in range(space.W.shape[0]):
+    for w, name in world_names(audit, orders).items():
         per = ""
         if show_bets:
             for o in orders:
                 sign = 1.0 if o.side == "BUY" else -1.0
                 v = sign * o.stake * (space.W[w, o.index] - o.price)
-                per += f'<td class="n dim">{signed(v)}</td>'
+                per += f'<td class="n dim">{signed(v, digits)}</td>'
         rows.append(
-            f"<tr><td>{e(space.describe_world(w))}</td>{per}"
-            f'<td class="n">{money(book.payoffs[w] * scale)}</td></tr>'
+            f"<tr><td>{e(name)}</td>{per}"
+            f'<td class="n">{money(book.payoffs[w] * scale, digits)}</td></tr>'
         )
     cols = len(orders) if show_bets else 0
     fits = " that fits what is known" if space.given else ""
-    if not getattr(audit, "exhaustive", True):
+    heading = "Net payoff in every world"
+    if not audit.exhaustive:
         fits += " (certified by the bound of the integer program)"
+        heading = "Net payoff in the generated worlds"
     total = (
         f'<tr class="total"><td>Guaranteed in every world{fits}</td>{"<td></td>" * cols}'
-        f'<td class="n">{money(book.profit * scale)}</td></tr>'
+        f'<td class="n">{money(book.profit * scale, digits)}</td></tr>'
     )
     world_html = _table(
         f'<th>World</th>{head}<th class="n">Net payoff</th>', f"{''.join(rows)}{total}"
@@ -250,8 +265,14 @@ def book_table(audit: Audit, scale: float = 1.0) -> str:
     return (
         f"<h3>The bets</h3><p>{how} A contract pays 1 if its event happens; cash now is what the "
         f"bettor pays (-) or receives (+).</p>{bet_html}"
-        f"<h3>Net payoff in every world</h3>{world_html}"
+        f"<h3>{heading}</h3>{world_html}"
     )
+
+
+def _status(a: Audit) -> str:
+    if not a.coherent:
+        return "<span class=red>incoherent</span>"
+    return "coherent" if a.quotes is None else "no Dutch book"
 
 
 def _conflict_html(audit: Audit, conflict: Conflict) -> str:
@@ -259,11 +280,14 @@ def _conflict_html(audit: Audit, conflict: Conflict) -> str:
         f'<tr><td>{e(audit.labels[j])}</td><td class="n">{e(stated(audit, j))}</td></tr>'
         for j in conflict.indices
     )
-    known = " given what is known" if audit.space.given else ""
-    return (
-        f"<h3>The conflict</h3><p>These {len(conflict)} of {len(audit.labels)} forecasts cannot "
-        f"all hold{known}. Dropping any one of them removes this conflict.</p>"
-        + _table('<th>Event</th><th class="n">Stated</th>', rows)
+    text = conflict_text(audit, conflict)
+    text = f"{text[0].upper()}{text[1:]}."
+    if 1 < len(conflict) < len(audit.labels):
+        text += " Dropping any one of them removes this conflict."
+    if note := rounding_note(audit):
+        text += f" The conflict is {note}."
+    return f"<h3>The conflict</h3><p>{e(text)}</p>" + _table(
+        '<th>Event</th><th class="n">Stated</th>', rows
     )
 
 
@@ -281,7 +305,7 @@ def audit_report_html(
 
     ``conflict`` is the minimal conflict of the set with the largest guaranteed profit.
     """
-    ranked = sorted(groups, key=lambda g: (round(g[1].book.profit, 10), g[0]))
+    ranked = sorted(groups, key=lambda g: -round(g[1].book.profit, 10))
     n_bad = sum(not a.coherent for _, a in groups)
     worst_name, worst = max(groups, key=lambda g: round(g[1].book.profit, 10))
     several = len(groups) > 1
@@ -300,18 +324,18 @@ def audit_report_html(
         )
         rows = "".join(
             f'<tr><td class="dim n">{k}</td><td>{e(name)}</td><td class="n">{len(a.labels)}</td>'
-            f"<td>{'coherent' if a.coherent else '<span class=red>incoherent</span>'}</td>"
+            f"<td>{_status(a)}</td>"
             f'<td class="n">{fixed(a.book.profit * scale)}</td>'
-            f'<td class="n">{fixed(a.distances["l2"])}</td></tr>'
+            f'<td class="n">{fixed(0.0 if a.coherent else a.distances["l2"])}</td></tr>'
             for k, (name, a) in enumerate(ranked, start=1)
         )
         body += (
-            "<h2>Coherence leaderboard</h2><p>Most coherent first. The guaranteed profit is what "
-            f"a bettor can lock in against the forecasts ({e(stake_norm_text)}); zero means "
-            "coherent.</p>"
+            "<h2>Guaranteed profit by forecast set</h2><p>Largest first. The guaranteed profit is "
+            f"what a bettor can lock in against the forecasts ({e(stake_norm_text)}); zero means "
+            "that no Dutch book exists.</p>"
         )
         if n_bad:
-            top = [(n, a.book.profit * scale) for n, a in reversed(ranked) if not a.coherent]
+            top = [(n, a.book.profit * scale) for n, a in ranked if not a.coherent]
             shown = top[:max_bars]
             if len(top) > max_bars:
                 body += f'<p class="meta">The chart shows the {max_bars} largest profits.</p>'
@@ -319,26 +343,39 @@ def audit_report_html(
                 [n for n, _ in shown], [v for _, v in shown], "Guaranteed profit of the bettor"
             )
         body += "<h3>All forecast sets</h3>" + _table(
-            '<th class="n">Rank</th><th>Forecast set</th><th class="n">Forecasts</th>'
+            '<th class="n">#</th><th>Forecast set</th><th class="n">Forecasts</th>'
             '<th>Status</th><th class="n">Guaranteed profit</th>'
             '<th class="n">Euclidean distance</th>',
             rows,
         )
     else:
+        n, events = len(worst.labels), count(len(worst.space.atoms), "basic event")
+        near = worst.distances  # the sup-norm is not computed for every bound on the stakes
+        change = (
+            (fixed(near["linf"]), "largest change needed in any forecast", "")
+            if "linf" in near
+            else (fixed(near["l2"]), "Euclidean distance to coherent forecasts", "")
+        )
         body += cards(
             [
                 (fixed(worst.book.profit * scale), "guaranteed profit", stake_norm_text),
-                (fixed(worst.distances["linf"]), "largest change needed in any forecast", ""),
-                (str(len(worst.labels)), "forecasts", f"{len(worst.space.atoms)} basic events"),
+                change,
+                (str(n), "forecast" if n == 1 else "forecasts", events),
             ],
             hot=-1 if worst.coherent else 0,
         )
-    name = f"{worst_name}: " if several else ""
+    name = f"{worst_name}:" if several else ""
     if worst.coherent:
-        body += "<h2>The forecasts can all hold together; no Dutch book exists</h2>"
+        what = (
+            "The forecasts can all hold together"
+            if worst.quotes is None
+            else "Some coherent forecast fits inside every quote"
+        )
+        body += f"<h2>{what}; no Dutch book exists</h2>"
     else:
         body += (
-            f"<h2>{e(name)}a bettor gains {fixed(worst.book.profit * scale)} whatever happens</h2>"
+            f"<h2>{e(name) or 'A'}{' a' if name else ''} bettor gains "
+            f"{fixed(worst.book.profit * scale)} whatever happens</h2>"
         )
     if descriptions:
         body += events_list(descriptions, worst.space.atoms)
@@ -350,9 +387,9 @@ def audit_report_html(
             body += _conflict_html(worst, conflict)
         body += book_table(worst, scale)
     lede = (
-        "A Dutch book is a set of bets that loses money in every possible outcome. By "
-        "de Finetti's theorem a set of probabilities over logically related events is safe from "
-        "one exactly when it is coherent, that is, when it is a mixture of possible worlds."
+        "A Dutch book is a set of bets at the stated prices that wins in every possible outcome. "
+        "By de Finetti's theorem a set of probabilities over logically related events admits none "
+        "exactly when it is coherent, that is, when it is a mixture of possible worlds."
     )
     footer = f"Source: <code>{e(source)}</code>. " if source else ""
     footer += "Computed by linear programming (HiGHS); no outcome data is used."

@@ -7,9 +7,12 @@ once; the commands live in :mod:`dutchbook.commands`.
 from __future__ import annotations
 
 import argparse
+import codecs
+import math
 import re
 import sys
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
+from itertools import pairwise
 from pathlib import Path
 from typing import Any, NoReturn
 
@@ -45,14 +48,21 @@ events:     one word each; combine them with & (and), | (or), ~ (not), -> (impli
             and exactly_one(A, B, C), at_most_one(A, B, C)
 values:     0.7 or 70%; 0.55..0.60 for a bid and an ask; ..0.60 for an ask only;
             odds 2.10 for decimal odds
-exit code:  0 coherent, 1 a Dutch book exists, 2 bad input"""
+exit code:  0 no Dutch book, 1 a Dutch book exists, 2 bad input"""
 
 
 class _Parser(argparse.ArgumentParser):
     """Argument parser whose errors are one line with a suggestion."""
 
+    given: Sequence[str] = ()
+
+    def parse_known_args(self, args: Any = None, namespace: Any = None) -> Any:
+        self.given = sys.argv[1:] if args is None else list(args)
+        return super().parse_known_args(args, namespace)
+
     def error(self, message: str) -> NoReturn:
         text = " ".join(message.split())
+        parser: argparse.ArgumentParser = self
         choice = re.search(r"invalid choice: '([^']*)' \(choose from (.*)\)", text)
         if choice:
             name, known = choice[1], re.findall(r"[\w-]+", choice[2])
@@ -62,21 +72,54 @@ class _Parser(argparse.ArgumentParser):
             tail = f"did you mean '{hit}'?" if hit else f"available: {', '.join(known)}"
             text = f"unknown {'value' if option else 'command'} '{name}'{where}; {tail}"
         elif "unrecognized arguments" in text:
-            name = text.split(": ", 1)[1].split()[0]
-            options = [o for a in self._all_actions() for o in a.option_strings]
+            name, parser = text.split(": ", 1)[1].split()[0], self._chosen()
+            options = [o for a in parser._actions for o in a.option_strings]
             hit = closest(name, options) if name.startswith("-") else None
             text = f"unknown argument '{name}'" + (f"; did you mean '{hit}'?" if hit else "")
         elif text.endswith("required: --spec"):
             text = "--spec is missing: a TOML file with the formulas; 'dutchbook init' writes one"
-        self.exit(2, f"dutchbook: error: {text} (see {self.prog} --help)\n")
+        elif "required: forecasts" in text:
+            text = "the CSV file with the forecasts is missing; 'dutchbook init' writes one"
+            after = [b for a, b in pairwise(self.given) if a == "--json" and not b.startswith("-")]
+            if after:
+                text = (
+                    f"--json took '{after[0]}' as the file to write; "
+                    "name the CSV file first and put --json last"
+                )
+        self.exit(2, f"dutchbook: error: {text} (see {parser.prog} --help)\n")
 
-    def _all_actions(self) -> list[argparse.Action]:
-        actions = list(self._actions)
+    def _chosen(self) -> argparse.ArgumentParser:
+        """The parser of the command that was typed."""
         for action in self._actions:
             if isinstance(action, argparse._SubParsersAction):
-                for sub in action.choices.values():
-                    actions += sub._actions
-        return actions
+                for word in self.given:
+                    if word in action.choices:
+                        return action.choices[word]  # type: ignore[no-any-return]
+        return self
+
+
+def _positive(text: str) -> float:
+    try:
+        value = float(text)
+    except ValueError:
+        value = math.nan
+    if not (math.isfinite(value) and value > 0):
+        raise argparse.ArgumentTypeError(f"'{text}' is not a positive number")
+    return value
+
+
+def _whole(least: int) -> Callable[[str], int]:
+    """Argument type for whole numbers of at least ``least``."""
+
+    def convert(text: str) -> int:
+        if not text.strip().isdigit() or int(text) < least:
+            raise argparse.ArgumentTypeError(f"'{text}' is not a whole number of at least {least}")
+        return int(text)
+
+    return convert
+
+
+MIN_WIDTH = 40
 
 
 def _command(sub: Any, name: str, summary: str, description: str, examples: str) -> _Parser:
@@ -126,7 +169,7 @@ def _add_method(p: argparse.ArgumentParser) -> None:
         "--method",
         choices=("auto", "enumerate", "column-generation"),
         default="auto",
-        help="list all worlds, or generate them with a MILP oracle (auto: beyond 16 atoms)",
+        help="list all worlds, or generate them with an integer program (auto: above 16 events)",
     )
 
 
@@ -139,7 +182,7 @@ def _add_stake(p: argparse.ArgumentParser) -> None:
     )
     p.add_argument(
         "--stake",
-        type=float,
+        type=_positive,
         default=1.0,
         help="size of that bound in contracts of payoff 1; scales stakes and profit (default 1)",
     )
@@ -153,7 +196,13 @@ def _add_output(p: argparse.ArgumentParser) -> None:
         metavar="FILE",
         help="machine-readable result: to standard output, or to FILE",
     )
-    p.add_argument("--width", type=int, help="console width (default: terminal width)")
+    _add_width(p)
+
+
+def _add_width(p: argparse.ArgumentParser) -> None:
+    p.add_argument(
+        "--width", type=_whole(MIN_WIDTH), help="console width (default: terminal width)"
+    )
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -191,7 +240,7 @@ def build_parser() -> argparse.ArgumentParser:
         "  dutchbook demo\n  dutchbook demo market",
     )
     d.add_argument("name", nargs="?", default="weekend", help="weekend, election or market")
-    d.add_argument("--width", type=int, help="console width (default: terminal width)")
+    _add_width(d)
 
     i = _command(
         sub,
@@ -209,7 +258,8 @@ def build_parser() -> argparse.ArgumentParser:
         "audit",
         "test forecasts for coherence and price the Dutch book",
         "Test the forecasts of a CSV file for coherence, name the conflicting forecasts and\n"
-        "price the Dutch book. Exit code: 0 coherent, 1 a Dutch book exists, 2 bad input.",
+        "price the Dutch book. Exit code: 0 no Dutch book, 1 a Dutch book exists, 2 bad\n"
+        "input.",
         "  dutchbook audit forecasts.csv --spec events.toml\n"
         "  dutchbook audit forecasts.csv --spec events.toml --stake 100 --html report.html\n"
         "  dutchbook audit forecasts.csv --spec events.toml --json | jq '.groups[].conflict'",
@@ -226,9 +276,10 @@ def build_parser() -> argparse.ArgumentParser:
         "repair",
         "compute the closest coherent forecasts and certify the improvement",
         "Project the forecasts onto the coherent set. The Brier score of the whole set improves\n"
-        "in every possible world by at least the squared distance moved. With a weight column\n"
-        "the distance and the guarantee refer to the weighted Brier score. Quotes with a bid\n"
-        "and an ask are tightened to their coherent range instead.",
+        "in every world that the background knowledge allows, by at least the squared distance\n"
+        "moved. With a weight column the distance and the guarantee refer to the weighted Brier\n"
+        "score. Quotes with a bid and an ask are tightened to the range that all quotes together\n"
+        "leave.",
         "  dutchbook repair forecasts.csv --spec events.toml --out repaired.csv\n"
         "  dutchbook repair forecasts.csv --spec events.toml --certificate certificate.json",
     )
@@ -271,19 +322,44 @@ def build_parser() -> argparse.ArgumentParser:
     f.add_argument("--raw-dir", type=Path, default=Path("data/raw"))
     f.add_argument("--cache-dir", type=Path, default=Path("data/cache"))
     f.add_argument("--no-download", action="store_true", help="fail instead of downloading")
-    f.add_argument("--workers", type=int, help="processes for the LPs (default: all cores)")
+    f.add_argument("--workers", type=_whole(1), help="processes for the LPs (default: all cores)")
     f.add_argument(
         "--variant", default="zero shot", help="prompt variant to list (default: zero shot)"
     )
     f.add_argument("--all-variants", action="store_true", help="list every configuration")
-    f.add_argument("--min-tuples", type=int, default=500, help="smallest configuration to list")
-    f.add_argument("--top", type=int, default=15, help="rows to print (most coherent first)")
+    f.add_argument(
+        "--min-tuples", type=_whole(1), default=500, help="tuples a listed configuration needs"
+    )
+    f.add_argument("--top", type=_whole(1), default=15, help="rows to print (most coherent first)")
     f.add_argument("--html", type=Path, help="write the HTML audit report with the leaderboard")
     _add_output(f)
     return parser
 
 
+ASCII = str.maketrans(
+    {"∧": "&", "∨": "|", "¬": "~", "→": "->", "↔": "<->", "≤": "<=", "≥": ">=", "⊤": "true"}
+    | {"⊥": "false", "ℓ": "l", "₁": "1", "₂": "2", "·": "-", "×": "x", "…": "...", "─": "-"}
+)
+
+
+def _spell_out(error: UnicodeError) -> tuple[str, int]:
+    """Error handler for streams that cannot encode a symbol, e.g. a redirected cp1252 output."""
+    if not isinstance(error, UnicodeEncodeError):
+        raise error
+    text = error.object[error.start : error.end].translate(ASCII)
+    return text.encode("ascii", "replace").decode(), error.end
+
+
+def _tolerant_streams() -> None:
+    codecs.register_error("dutchbook", _spell_out)
+    for stream in (sys.stdout, sys.stderr):
+        encoding = (getattr(stream, "encoding", None) or "utf-8").lower()
+        if not encoding.startswith("utf") and hasattr(stream, "reconfigure"):
+            stream.reconfigure(errors="dutchbook")
+
+
 def main(argv: Sequence[str] | None = None) -> int:
+    _tolerant_streams()
     args = build_parser().parse_args(argv)
     if args.command is None:
         print(START, end="")
@@ -315,8 +391,8 @@ def main(argv: Sequence[str] | None = None) -> int:
 def _fail(message: str) -> int:
     from rich.console import Console
 
-    err = Console(stderr=True, highlight=False, soft_wrap=True)
-    err.print(f"dutchbook: error: {' '.join(message.split())}", style="red", markup=False)
+    err = Console(stderr=True, highlight=False, soft_wrap=True, markup=False, emoji=False)
+    err.print(f"dutchbook: error: {' '.join(message.split())}", style="red")
     return 2
 
 
