@@ -11,17 +11,20 @@ oracle for formula sets whose worlds cannot be enumerated.
   Frank-Wolfe duality gap.
 * :func:`kl_projection` minimises ``Σ_j KL(p_j ‖ q_j)`` (the log-score divergence) with
   away-step Frank-Wolfe and exact line search, again stopping on the duality gap.
+
+The Euclidean projection accepts positive ``weights`` (one per forecast, for example the
+confidence in it) and then minimises ``Σ_j w_j (p_j - q_j)²``: forecasts with a large weight
+move less.
 """
 
 from __future__ import annotations
 
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
+from functools import partial
 from typing import Protocol
 
 import numpy as np
-from scipy.optimize import brentq
-from scipy.special import rel_entr
 
 from dutchbook.logic import pattern_keys
 
@@ -70,6 +73,8 @@ class Projection:
         the divergence (see :mod:`dutchbook.dominance`).
     iterations : int
         Number of oracle calls.
+    objective_weights : ndarray or None
+        Weights of the forecasts in the divergence (``None``: all one).
     """
 
     point: np.ndarray
@@ -78,6 +83,7 @@ class Projection:
     weights: np.ndarray
     gap: float
     iterations: int
+    objective_weights: np.ndarray | None = None
 
     def dense_weights(self, W: np.ndarray) -> np.ndarray:
         """Weights over all rows of ``W`` (rows not in the active set get zero)."""
@@ -109,6 +115,18 @@ def _check_q(q: np.ndarray) -> np.ndarray:
     return q
 
 
+def check_weights(weights: Sequence[float] | np.ndarray | None, m: int) -> np.ndarray | None:
+    """Validate weights: finite, positive, one per forecast. ``None`` means all equal to one."""
+    if weights is None:
+        return None
+    w = np.asarray(weights, dtype=float)
+    if w.shape != (m,):
+        raise ValueError(f"expected {m} weights, got shape {w.shape}")
+    if not np.isfinite(w).all() or (w <= 0).any():
+        raise ValueError("weights must be finite and positive")
+    return None if (w == 1.0).all() else w
+
+
 def _affine_minimiser(A: np.ndarray) -> np.ndarray:
     """Barycentric weights of the minimum-norm point of ``aff(rows of A)``.
 
@@ -134,6 +152,7 @@ def euclidean_projection(
     q: np.ndarray,
     tol: float = 1e-12,
     max_iter: int | None = None,
+    weights: Sequence[float] | np.ndarray | None = None,
 ) -> Projection:
     """Euclidean projection of ``q`` onto ``conv`` of the vertices (Wolfe 1976).
 
@@ -151,21 +170,45 @@ def euclidean_projection(
         Forecast vector in ``[0, 1]^m``.
     tol
         Gap tolerance (absolute, in squared-Euclidean units); ``f(p) - f* ≤ gap``.
+    weights
+        Positive weights ``w`` for the objective ``Σ_j w_j (p_j - q_j)²``; the gap then
+        refers to the weighted objective (``tol`` to weights scaled to a maximum of one).
     """
     q = _check_q(q)
     oracle = _as_oracle(source)
     m = q.size
     limit = max_iter if max_iter is not None else 200 * (m + 10)
 
-    first = np.asarray(oracle(-q), dtype=float)
-    A = (first - q)[None, :]
+    w = check_weights(weights, m)
+    if w is None:
+        A, lam, gap, it = _min_norm_point(lambda x: oracle(x) - q, -q, tol, limit)
+        x = lam @ A
+        return Projection(np.clip(q + x, 0.0, 1.0), q, A + q, lam, max(gap, 0.0), it)
+    # scaled coordinates x_j = sqrt(w_j) (p_j - q_j); weights are normalised to at most one
+    top = float(w.max())
+    root = np.sqrt(w / top)
+    tol = tol * max(float(w.min()) / top, 1e-3)  # light coordinates must converge as well
+    A, lam, gap, it = _min_norm_point(lambda x: root * (oracle(root * x) - q), -q, tol, limit)
+    vertices = np.rint(A / root + q)
+    point = np.clip(lam @ vertices, 0.0, 1.0)
+    return Projection(point, q, vertices, lam, max(gap, 0.0) * top, it, w)
+
+
+def _min_norm_point(
+    lmo: Callable[[np.ndarray], np.ndarray], start: np.ndarray, tol: float, limit: int
+) -> tuple[np.ndarray, np.ndarray, float, int]:
+    """Wolfe's algorithm for the minimum-norm point of a polytope.
+
+    ``lmo(x)`` returns a vertex minimising ``<x, v>``; the first one is taken in direction
+    ``start``. Returns the corral (rows), its convex weights, the gap and the oracle calls.
+    """
+    A = np.asarray(lmo(start), dtype=float)[None, :]
     lam = np.ones(1)
     gap = np.inf
     it = 1
     while it <= limit:
         x = lam @ A
-        v = np.asarray(oracle(x), dtype=float)
-        p = v - q
+        p = np.asarray(lmo(x), dtype=float)
         it += 1
         gap = 2.0 * float(x @ x - x @ p)
         if gap <= tol:
@@ -191,12 +234,46 @@ def euclidean_projection(
             lam = lam / lam.sum()
             if A.shape[0] == 1:
                 break
-    x = lam @ A
-    return Projection(np.clip(q + x, 0.0, 1.0), q, A + q, lam, max(gap, 0.0), it)
+    return A, lam, gap, it
+
+
+def box_gap(
+    source: np.ndarray | VertexOracle,
+    lower: np.ndarray,
+    upper: np.ndarray,
+    tol: float = 1e-12,
+    max_iter: int | None = None,
+) -> tuple[Projection, np.ndarray]:
+    """Closest pair of points of the polytope and the box ``[lower, upper]`` (Euclidean).
+
+    Wolfe's algorithm on the difference of the two sets. Returns the projection record of
+    the polytope point ``p`` (its ``q`` is the box point) and the difference ``p - y``. The
+    difference is unique, the pair itself need not be.
+    """
+    oracle = _as_oracle(source)
+    m = lower.size
+    seen: dict[bytes, tuple[np.ndarray, np.ndarray]] = {}
+
+    def lmo(x: np.ndarray) -> np.ndarray:
+        v = np.asarray(oracle(x), dtype=float)
+        y = np.where(x > 0, upper, lower)
+        d = v - y
+        seen[d.tobytes()] = (v, y)
+        return d
+
+    limit = max_iter if max_iter is not None else 200 * (m + 10)
+    A, lam, gap, it = _min_norm_point(lmo, -(lower + upper) / 2.0, tol, limit)
+    pairs = [seen[row.tobytes()] for row in A]
+    vertices = np.array([v for v, _ in pairs])
+    box_point = np.clip(lam @ np.array([y for _, y in pairs]), lower, upper)
+    proj = Projection(lam @ vertices, box_point, vertices, lam, max(gap, 0.0), it)
+    return proj, lam @ A
 
 
 def kl_divergence(p: np.ndarray, q: np.ndarray) -> float:
     """``Σ_j KL(Bernoulli(p_j) ‖ Bernoulli(q_j))`` (the log-score Bregman divergence)."""
+    from scipy.special import rel_entr
+
     p = np.clip(np.asarray(p, dtype=float), 0.0, 1.0)
     q = np.asarray(q, dtype=float)
     return float(np.sum(rel_entr(p, q) + rel_entr(1.0 - p, 1.0 - q)))
@@ -209,8 +286,15 @@ def _kl_grad(p: np.ndarray, q: np.ndarray, free: np.ndarray) -> np.ndarray:
     return g
 
 
+def _slope(p: np.ndarray, d: np.ndarray, q: np.ndarray, free: np.ndarray, t: float) -> float:
+    """Directional derivative of the KL objective at ``p + t d`` along ``d``."""
+    return float(_kl_grad(p + t * d, q, free) @ d)
+
+
 def _line_search(deriv: Callable[[float], float], gamma_max: float) -> float:
     """Minimiser of a convex 1-D function on ``[0, gamma_max]`` from its derivative."""
+    from scipy.optimize import brentq
+
     if deriv(0.0) >= 0.0:
         return 0.0
     if deriv(gamma_max) <= 0.0:
@@ -262,7 +346,8 @@ def kl_projection(
             d, gamma_max, away = s - p, 1.0, False
         else:
             d, gamma_max, away = p - V[ia], lam[ia] / (1.0 - lam[ia]), True
-        gamma = _line_search(lambda t, d=d, p=p: float(_kl_grad(p + t * d, q, free) @ d), gamma_max)
+        slope = partial(_slope, p, d, q, free)
+        gamma = _line_search(slope, gamma_max)
         if gamma <= 0.0:
             break
         if away:

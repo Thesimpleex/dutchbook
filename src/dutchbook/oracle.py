@@ -11,6 +11,9 @@ the usual linear encodings of the connectives. It serves two purposes:
   the full problem), the master value is an *upper* bound, and the loop stops when they meet.
 * :class:`MilpOracle` can be passed to :func:`dutchbook.projection.euclidean_projection` and
   :func:`dutchbook.projection.kl_projection` in place of a vertex matrix.
+
+Background knowledge enters as linear constraints of the MILP: the oracle then returns only
+admissible worlds, and everything built on it refers to those worlds.
 """
 
 from __future__ import annotations
@@ -19,9 +22,8 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 
 import numpy as np
-from scipy import sparse
-from scipy.optimize import Bounds, LinearConstraint, milp
 
+from dutchbook._lp import INFEASIBLE
 from dutchbook.coherence import (
     DEFAULT_TOL,
     DutchBook,
@@ -31,33 +33,52 @@ from dutchbook.coherence import (
 )
 from dutchbook.logic import (
     And,
+    AtMostOne,
     Atom,
     Const,
+    ContradictoryKnowledgeError,
+    ExactlyOne,
     Formula,
     Iff,
     Implies,
     Not,
     Or,
     as_formula,
+    as_knowledge,
     collect_atoms,
+    drop_redundant,
 )
+from dutchbook.quotes import Quotes, as_quotes, find_quote_book, quote_payoffs, trade_prices
 
 
 class MilpOracle:
     """Linear minimisation oracle over the worlds of a list of formulas.
 
     ``oracle(direction)`` returns the 0/1 truth vector (one entry per formula) of a world
-    minimising ``<direction, v>``; :meth:`solve` also returns the atom assignment.
+    minimising ``<direction, v>``; :meth:`solve` also returns the atom assignment. With
+    ``given`` only worlds that satisfy the background knowledge are considered.
     """
 
-    def __init__(self, formulas: Sequence[Formula | str], atoms: Sequence[str] | None = None):
+    def __init__(
+        self,
+        formulas: Sequence[Formula | str],
+        atoms: Sequence[str] | None = None,
+        given: Sequence[Formula | str] | Formula | str | None = None,
+    ):
+        from scipy import sparse
+
         self.formulas = tuple(as_formula(f) for f in formulas)
-        self.atoms = tuple(atoms) if atoms is not None else collect_atoms(self.formulas)
+        self.given = as_knowledge(given)
+        self.atoms = (
+            tuple(atoms) if atoms is not None else collect_atoms([*self.formulas, *self.given])
+        )
         self._index: dict[Formula, int] = {}
         self._rows: list[tuple[dict[int, float], float, float]] = []
         for a in self.atoms:
             self._index[Atom(a)] = len(self._index)
         self.output = np.array([self._node(f) for f in self.formulas], dtype=int)
+        for f in self.given:
+            self._require(f)
         n = len(self._index)
         data, ri, ci, lo, hi = [], [], [], [], []
         for r, (coefs, lb, ub) in enumerate(self._rows):
@@ -93,6 +114,8 @@ class MilpOracle:
             idx = self._new(f)
             self._row([(idx, 1.0), (a, 1.0)], 1.0, 1.0)
             return idx
+        if isinstance(f, (AtMostOne, ExactlyOne)):
+            return self._count_node(f)
         left, right = self._node(f.left), self._node(f.right)  # type: ignore[attr-defined]
         y = self._new(f)
         inf = np.inf
@@ -117,6 +140,53 @@ class MilpOracle:
             raise TypeError(f"unsupported formula {f!r}")
         return y
 
+    def _count_node(self, f: AtMostOne | ExactlyOne) -> int:
+        """``y = [Σ x ≤ 1]``, and for ``ExactlyOne`` additionally ``Σ x ≥ 1``."""
+        inf = np.inf
+        if isinstance(f, ExactlyOne):
+            most = self._node(AtMostOne(f.args))
+            args = [(self._node(a), 1.0) for a in f.args]
+            y = self._new(f)
+            minus = [(var, -coef) for var, coef in args]
+            self._row([(y, 1.0), (most, -1.0)], -inf, 0.0)  # y <= most
+            self._row([(y, 1.0), *minus], -inf, 0.0)  # y <= sum
+            for var, _ in args:  # y >= most + x_i - 1
+                self._row([(y, 1.0), (most, -1.0), (var, -1.0)], -1.0, inf)
+            return y
+        args = [(self._node(a), 1.0) for a in f.args]
+        y = self._new(f)
+        n = float(len(args))
+        self._row([*args, (y, n - 1.0)], -inf, n)  # y = 1 forces sum <= 1
+        self._row([*args, (y, 2.0)], 2.0, inf)  # y = 0 forces sum >= 2
+        return y
+
+    def _require(self, f: Formula) -> None:
+        """Constrain the worlds to those where ``f`` is true (linear rows where possible)."""
+        inf = np.inf
+        if isinstance(f, And):
+            self._require(f.left)
+            self._require(f.right)
+        elif isinstance(f, (ExactlyOne, AtMostOne)):
+            least = 1.0 if isinstance(f, ExactlyOne) else -inf
+            self._row([(self._node(a), 1.0) for a in f.args], least, 1.0)
+        elif isinstance(f, Implies):
+            self._row([(self._node(f.left), 1.0), (self._node(f.right), -1.0)], -inf, 0.0)
+        else:
+            self._row([(self._node(f), 1.0)], 1.0, 1.0)
+
+    def _infeasible(self) -> ContradictoryKnowledgeError:
+        """Name a minimal contradictory part of the background knowledge."""
+
+        def conflicting(indices: list[int]) -> bool:
+            try:
+                MilpOracle([], given=[self.given[i] for i in indices])._minimise(None)
+            except ContradictoryKnowledgeError:
+                return True
+            return False
+
+        kept = drop_redundant(range(len(self.given)), conflicting)
+        return ContradictoryKnowledgeError([self.given[i] for i in kept])
+
     def _new(self, f: Formula) -> int:
         self._index[f] = len(self._index)
         return self._index[f]
@@ -132,8 +202,16 @@ class MilpOracle:
         direction = np.asarray(direction, dtype=float)
         if direction.shape != (len(self.formulas),):
             raise ValueError(f"direction must have {len(self.formulas)} entries")
+        x = self._minimise(direction, explain=True)
+        return x[self.output], x[: len(self.atoms)].astype(bool)
+
+    def _minimise(self, direction: np.ndarray | None, explain: bool = False) -> np.ndarray:
+        """Optimal 0/1 values of all variables (atoms and subformulas)."""
+        from scipy.optimize import Bounds, LinearConstraint, milp
+
         c = np.zeros(self._n)
-        np.add.at(c, self.output, direction)
+        if direction is not None:
+            np.add.at(c, self.output, direction)
         res = milp(
             c,
             constraints=LinearConstraint(self._A, self._lo, self._hi),
@@ -141,10 +219,11 @@ class MilpOracle:
             bounds=Bounds(0, 1),
             options={"mip_rel_gap": 0.0, "presolve": False},
         )
+        if res.status == INFEASIBLE and self.given:
+            raise self._infeasible() if explain else ContradictoryKnowledgeError(self.given)
         if not res.success:
             raise RuntimeError(f"pricing MILP failed: {res.message}")
-        x = np.rint(res.x)
-        return x[self.output], x[: len(self.atoms)].astype(bool)
+        return np.asarray(np.rint(res.x))
 
     def __call__(self, direction: np.ndarray) -> np.ndarray:
         return self.solve(direction)[0]
@@ -171,25 +250,41 @@ class ColumnGeneration:
 
 def find_dutch_book_cg(
     formulas: Sequence[Formula | str],
-    q: Sequence[float] | np.ndarray,
+    q: Sequence[float] | np.ndarray | None,
     stake_norm: StakeNorm = "l1",
     tol: float = DEFAULT_TOL,
     max_iter: int = 2000,
     oracle: MilpOracle | None = None,
     extreme_seeds: bool = False,
+    given: Sequence[Formula | str] | Formula | str | None = None,
+    quotes: Quotes | None = None,
 ) -> ColumnGeneration:
     """Maximum guaranteed profit against ``q`` by column generation (``l1``/``linf`` stakes).
 
     Agrees with :func:`dutchbook.coherence.find_dutch_book` on enumerable problems and
     scales to formula sets over many atoms, because only the worlds that matter are
-    generated.
+    generated. ``given`` lists background knowledge (ignored when an ``oracle`` is passed,
+    which carries its own); ``quotes`` (with ``q=None``) prices bids and asks.
     """
     if stake_norm not in ("l1", "linf"):
         raise ValueError("column generation supports stake_norm 'l1' and 'linf'")
     fs = tuple(as_formula(f) for f in formulas)
-    q = check_forecasts(q, len(fs))
-    oracle = oracle or MilpOracle(fs)
     m = len(fs)
+    oracle = oracle or MilpOracle(fs, given=given)
+    if (q is None) == (quotes is None):
+        raise ValueError("pass either forecasts or quotes")
+    box = None if quotes is None else as_quotes(quotes, m)
+    point = np.zeros(m) if q is None else check_forecasts(q, m)
+
+    def best_reply(W: np.ndarray) -> DutchBook:
+        if box is None:
+            return find_dutch_book(W, point, stake_norm, tol)
+        return find_quote_book(W, box, stake_norm, tol)
+
+    def net(W: np.ndarray, stakes: np.ndarray) -> np.ndarray:
+        """Payoff of ``stakes`` in the worlds ``W`` at the forecaster's prices."""
+        return (W - point) @ stakes if box is None else quote_payoffs(W, box, stakes)
+
     eye = np.eye(m)
     worlds: list[np.ndarray] = []
     assigns: list[np.ndarray] = []
@@ -219,13 +314,13 @@ def find_dutch_book_cg(
     for _ in range(max_iter):
         it += 1
         W = np.array(worlds)
-        book = find_dutch_book(W, q, stake_norm, tol)
+        book = best_reply(W)
         upper = book.profit
         if book.coherent:
             lower, best_stakes, best_book, converged = 0.0, book.stakes, book, True
             break
         vertex, assignment = oracle.solve(book.stakes)
-        worst = float(book.stakes @ (vertex - q))
+        worst = float(net(vertex[None, :], book.stakes)[0])
         if worst > lower:
             lower, best_stakes, best_book = worst, book.stakes, book
         if upper - worst <= tol:
@@ -236,7 +331,7 @@ def find_dutch_book_cg(
             break
     assert best_book is not None
     W = np.array(worlds)
-    payoffs = (W - q) @ best_stakes
+    payoffs = net(W, best_stakes)
     final = DutchBook(
         stakes=best_stakes,
         payoffs=payoffs,
@@ -244,6 +339,7 @@ def find_dutch_book_cg(
         stake_norm=stake_norm,
         weights=np.pad(best_book.weights, (0, W.shape[0] - best_book.weights.shape[0])),
         coherent=best_book.coherent,
+        prices=None if box is None else trade_prices(box, best_stakes),
     )
     return ColumnGeneration(
         final, W, np.array(assigns), oracle.atoms, max(lower, 0.0), upper, it, converged

@@ -17,6 +17,10 @@ Biazzo and Gilio). At stage ``alpha`` with active bets ``J``:
 
 Bets whose conditioning event can carry positive probability are settled by an earlier
 stage, so zero-probability conditioning events are handled without division by zero.
+
+Background knowledge restricts the worlds, and the criterion is applied to the remaining ones.
+A conditional forecast whose condition is false in every remaining world is undefined (its bet
+is always called off) and is rejected.
 """
 
 from __future__ import annotations
@@ -26,13 +30,11 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 
 import numpy as np
-from scipy import sparse
-from scipy.optimize import linprog
 
+from dutchbook._lp import solve_lp
 from dutchbook.coherence import DEFAULT_TOL, check_forecasts
 from dutchbook.logic import Const, Formula, as_formula, world_space
 
-_HIGHS = {"primal_feasibility_tolerance": 1e-10, "dual_feasibility_tolerance": 1e-10}
 _GIVEN = re.compile(r"\s+given\s+", re.IGNORECASE)
 
 
@@ -97,14 +99,25 @@ class ConditionalBook:
 class _Setup:
     """Distinct worlds and the matrices ``H`` (conditioning) and ``A`` (called-off gains)."""
 
-    def __init__(self, events: Sequence[ConditionalEvent | str], q: Sequence[float]) -> None:
+    def __init__(
+        self,
+        events: Sequence[ConditionalEvent | str],
+        q: Sequence[float] | np.ndarray,
+        given: Sequence[Formula | str] | Formula | str | None = None,
+    ) -> None:
         self.events = [parse_conditional(e) for e in events]
         m = len(self.events)
         self.q = check_forecasts(q, m)
         formulas = [e.event for e in self.events] + [e.given for e in self.events]
-        self.space = world_space(formulas)
+        self.space = world_space(formulas, given=given)
         self.E = self.space.W[:, :m]
         self.H = self.space.W[:, m:]
+        for e, possible in zip(self.events, self.H.any(axis=0), strict=True):
+            if not possible:
+                raise ValueError(
+                    f"the condition of '{e}' is false in every admissible world, so this "
+                    "conditional forecast is undefined; remove it"
+                )
         self.A = self.H * (self.E - self.q)
 
 
@@ -113,12 +126,14 @@ def _lp_measure(
 ) -> tuple[bool, np.ndarray | None, float]:
     """Measure on ``rows`` with ``A[rows][:, cols]^T lambda = 0``; optionally maximise a linear
     functional (``objective`` over ``rows``). Returns feasibility, measure, optimum."""
+    from scipy import sparse
+
     sub = A[np.ix_(rows, cols)]
     k = rows.size
     a_eq = sparse.csr_matrix(np.vstack([sub.T, np.ones((1, k))]))
     b_eq = np.concatenate([np.zeros(len(cols)), [1.0]])
     c = np.zeros(k) if objective is None else -objective
-    res = linprog(c, A_eq=a_eq, b_eq=b_eq, bounds=[(0, None)] * k, method="highs", options=_HIGHS)
+    res = solve_lp(c, A_eq=a_eq, b_eq=b_eq, bounds=[(0, None)] * k)
     if not res.success:
         return False, None, 0.0
     return True, res.x, float(-res.fun)
@@ -128,9 +143,14 @@ def check_conditional_coherence(
     events: Sequence[ConditionalEvent | str],
     forecasts: Sequence[float] | np.ndarray,
     tol: float = DEFAULT_TOL,
+    given: Sequence[Formula | str] | Formula | str | None = None,
 ) -> ConditionalCoherence:
-    """Coherence of conditional forecasts in de Finetti's sense (sequence of LPs)."""
-    s = _Setup(events, forecasts)
+    """Coherence of conditional forecasts in de Finetti's sense (sequence of LPs).
+
+    The keyword ``given`` lists background knowledge, formulas that hold in every world; it is
+    unrelated to the word "given" inside a conditional event such as ``"B given A"``.
+    """
+    s = _Setup(events, forecasts, given)
     m = len(s.events)
     active = list(range(m))
     stages: list[tuple[int, ...]] = []
@@ -155,15 +175,18 @@ def find_conditional_dutch_book(
     events: Sequence[ConditionalEvent | str],
     forecasts: Sequence[float] | np.ndarray,
     tol: float = DEFAULT_TOL,
+    given: Sequence[Formula | str] | Formula | str | None = None,
 ) -> ConditionalBook | None:
     """Stakes (total stake at most 1) maximising the gain guaranteed whenever a bet stays on.
 
     Returns ``None`` if the assessment is coherent. The gain is non-negative in every world
     and equals at least ``profit > 0`` in every world where one of the failing stage's
-    conditioning events holds.
+    conditioning events holds. ``given`` lists background knowledge.
     """
-    s = _Setup(events, forecasts)
-    verdict = check_conditional_coherence(s.events, s.q, tol)
+    from scipy import sparse
+
+    s = _Setup(events, forecasts, given)
+    verdict = check_conditional_coherence(s.events, s.q, tol, given)
     if verdict.coherent:
         return None
     cols = list(verdict.active)
@@ -177,13 +200,11 @@ def find_conditional_dutch_book(
     b_ub = np.concatenate([np.zeros(k), [1.0]])
     cost = np.zeros(2 * c + 1)
     cost[-1] = -1.0
-    res = linprog(
+    res = solve_lp(
         cost,
         A_ub=sparse.csr_matrix(a_ub),
         b_ub=b_ub,
         bounds=[(0, None)] * (2 * c) + [(None, None)],
-        method="highs",
-        options=_HIGHS,
     )
     if not res.success:
         raise RuntimeError(f"conditional Dutch-book LP failed: {res.message}")

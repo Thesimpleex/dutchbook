@@ -23,9 +23,8 @@ from dataclasses import dataclass
 from typing import Literal
 
 import numpy as np
-from scipy import sparse
-from scipy.optimize import linprog
 
+from dutchbook._lp import solve_lp
 from dutchbook.projection import euclidean_projection
 
 StakeNorm = Literal["l1", "linf", "l2"]
@@ -33,7 +32,6 @@ STAKE_NORMS: tuple[str, ...] = ("l1", "linf", "l2")
 _DUAL_NORM = {"l1": "linf", "linf": "l1", "l2": "l2"}
 
 DEFAULT_TOL = 1e-9
-_HIGHS = {"primal_feasibility_tolerance": 1e-10, "dual_feasibility_tolerance": 1e-10}
 
 
 def check_matrix(W: np.ndarray) -> np.ndarray:
@@ -98,6 +96,8 @@ def coherence_distance(
         )
     if norm not in ("linf", "l1"):
         raise ValueError("norm must be 'linf', 'l1' or 'l2'")
+    from scipy import sparse
+
     Wt = sparse.csr_matrix(W.T)
     ones_k = sparse.csr_matrix(np.ones((1, k)))
     if norm == "linf":
@@ -110,16 +110,7 @@ def coherence_distance(
         a_eq = sparse.hstack([ones_k, sparse.csr_matrix((1, 1))], format="csr")
         c = np.zeros(k + 1)
         c[-1] = 1.0
-        res = linprog(
-            c,
-            A_ub=a_ub,
-            b_ub=b_ub,
-            A_eq=a_eq,
-            b_eq=[1.0],
-            bounds=[(0, None)] * (k + 1),
-            method="highs",
-            options=_HIGHS,
-        )
+        res = solve_lp(c, A_ub=a_ub, b_ub=b_ub, A_eq=a_eq, b_eq=[1.0], bounds=[(0, None)] * (k + 1))
     else:
         # variables [λ (k), e⁺ (m), e⁻ (m)]; min Σ(e⁺+e⁻)  s.t.  Wᵀλ - e⁺ + e⁻ = q, Σλ = 1
         eye = sparse.identity(m, format="csr")
@@ -131,13 +122,8 @@ def coherence_distance(
             format="csr",
         )
         c = np.concatenate([np.zeros(k), np.ones(2 * m)])
-        res = linprog(
-            c,
-            A_eq=a_eq,
-            b_eq=np.concatenate([q, [1.0]]),
-            bounds=[(0, None)] * (k + 2 * m),
-            method="highs",
-            options=_HIGHS,
+        res = solve_lp(
+            c, A_eq=a_eq, b_eq=np.concatenate([q, [1.0]]), bounds=[(0, None)] * (k + 2 * m)
         )
     if not res.success:
         raise RuntimeError(f"distance LP failed: {res.message}")
@@ -190,6 +176,10 @@ class DutchBook:
         Optimal dual: the coherent mixture over worlds closest to ``q`` in the dual norm.
     coherent : bool
         True when no Dutch book exists (``profit ≤ tol``).
+    prices : ndarray or None
+        Price at which each formula is traded when bid and ask differ: the ask where the
+        stake is positive, the bid where it is negative (``nan`` where nothing is traded).
+        ``None`` for point forecasts, which are bought and sold at the same price.
     """
 
     stakes: np.ndarray
@@ -198,6 +188,7 @@ class DutchBook:
     stake_norm: str
     weights: np.ndarray
     coherent: bool
+    prices: np.ndarray | None = None
 
     def orders(
         self,
@@ -209,9 +200,10 @@ class DutchBook:
         """Explicit buy and sell orders, optionally scaled to a stake budget.
 
         ``scale`` multiplies all stakes (and hence every payoff) by a constant, for
-        example the total amount one is prepared to wager under the ℓ1 norm.
+        example the total amount one is prepared to wager under the ℓ1 norm. ``q`` holds the
+        prices of point forecasts; a book against quotes carries its own ``prices``.
         """
-        q = np.asarray(q, dtype=float)
+        q = np.asarray(q if self.prices is None else self.prices, dtype=float)
         names = list(labels) if labels is not None else [f"#{j}" for j in range(len(q))]
         out = []
         for j, s in enumerate(self.stakes * scale):
@@ -254,6 +246,8 @@ def find_dutch_book(
             return _no_book(W, "l2", weights)
         return _finish(W, q, resid / dist, "l2", weights, tol)
 
+    from scipy import sparse
+
     dev = W - q  # (k, m): payoff per unit stake in each world
     if stake_norm == "l1":
         # variables [u (m), v (m), t] with s = u - v; max t s.t. t ≤ dev (u - v), Σ(u+v) ≤ 1
@@ -261,7 +255,7 @@ def find_dutch_book(
         a_norm = np.concatenate([np.ones(2 * m), [0.0]])[None, :]
         a_ub = sparse.csr_matrix(np.vstack([a_worlds, a_norm]))
         b_ub = np.concatenate([np.zeros(k), [1.0]])
-        bounds = [(0, None)] * (2 * m) + [(None, None)]
+        bounds: list[tuple[int | None, int | None]] = [(0, None)] * (2 * m) + [(None, None)]
         c = np.zeros(2 * m + 1)
     else:
         a_ub = sparse.csr_matrix(np.hstack([-dev, np.ones((k, 1))]))
@@ -269,7 +263,7 @@ def find_dutch_book(
         bounds = [(-1, 1)] * m + [(None, None)]
         c = np.zeros(m + 1)
     c[-1] = -1.0
-    res = linprog(c, A_ub=a_ub, b_ub=b_ub, bounds=bounds, method="highs", options=_HIGHS)
+    res = solve_lp(c, A_ub=a_ub, b_ub=b_ub, bounds=bounds)
     if not res.success:
         raise RuntimeError(f"Dutch-book LP failed: {res.message}")
     stakes = res.x[:m] - res.x[m : 2 * m] if stake_norm == "l1" else res.x[:m]

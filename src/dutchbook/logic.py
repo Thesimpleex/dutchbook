@@ -8,13 +8,17 @@ Grammar (binding strength from tight to loose)::
     implies  ->  =>  →  implies      (right associative)
     iff    <->  <=>  ↔  iff          (associative)
 
-Atoms are identifiers; ``true`` / ``false`` (or ``⊤`` / ``⊥``) are constants.
+Atoms are identifiers; ``true`` / ``false`` (or ``⊤`` / ``⊥``) are constants. Two function
+forms take any number of formulas: ``exactly_one(A, B, C)`` and ``at_most_one(A, B, C)``.
+
+*Background knowledge* is a list of formulas that hold in every world. It restricts the
+worlds to those that satisfy all of them (:func:`world_space` with ``given``).
 """
 
 from __future__ import annotations
 
 import re
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any
 
@@ -30,6 +34,24 @@ _PRECEDENCE = {"iff": 0, "implies": 1, "or": 2, "and": 3, "not": 4}
 
 class FormulaSyntaxError(ValueError):
     """Raised when a formula string cannot be parsed."""
+
+
+class ContradictoryKnowledgeError(ValueError):
+    """The background knowledge cannot be true: no world satisfies all of its formulas.
+
+    ``conflict`` holds the formulas of a subset that is already contradictory on its own
+    and has no contradictory proper subset.
+    """
+
+    def __init__(self, conflict: Sequence[Formula]) -> None:
+        self.conflict = tuple(conflict)
+        listed = "; ".join(f.ascii() for f in self.conflict)
+        what = (
+            f"'{listed}' is false in every world"
+            if len(self.conflict) == 1
+            else f"these cannot hold together: {listed}"
+        )
+        super().__init__(f"contradictory background knowledge: {what}")
 
 
 class Formula:
@@ -158,6 +180,62 @@ class Iff(_Binary):
         )
 
 
+@dataclass(frozen=True, slots=True)
+class _Count(Formula):
+    """A statement about how many of ``args`` are true."""
+
+    args: tuple[Formula, ...]
+
+    def _collect(self, seen: dict[str, None]) -> None:
+        for f in self.args:
+            f._collect(seen)
+
+    def _number_true(self, values: Mapping[str, Any]) -> Any:
+        total: Any = 0
+        for f in self.args:
+            total = total + np.asarray(f._eval(values), dtype=np.int64)
+        return total
+
+
+@dataclass(frozen=True, slots=True)
+class ExactlyOne(_Count):
+    """True when exactly one of the arguments is true."""
+
+    def _eval(self, values: Mapping[str, Any]) -> Any:
+        return self._number_true(values) == 1
+
+
+@dataclass(frozen=True, slots=True)
+class AtMostOne(_Count):
+    """True when at most one of the arguments is true."""
+
+    def _eval(self, values: Mapping[str, Any]) -> Any:
+        return self._number_true(values) <= 1
+
+
+_COUNT_NAME: dict[type, str] = {ExactlyOne: "exactly_one", AtMostOne: "at_most_one"}
+_COUNT_CLASS: dict[str, type[_Count]] = {name: cls for cls, name in _COUNT_NAME.items()}  # type: ignore[misc]
+
+
+def exactly_one(formulas: Iterable[Formula | str]) -> ExactlyOne:
+    """The formula "exactly one of ``formulas`` is true" (competing outcomes of one question)."""
+    return ExactlyOne(_count_args(formulas))
+
+
+def at_most_one(formulas: Iterable[Formula | str]) -> AtMostOne:
+    """The formula "at most one of ``formulas`` is true" (mutually exclusive events)."""
+    return AtMostOne(_count_args(formulas))
+
+
+def _count_args(formulas: Iterable[Formula | str]) -> tuple[Formula, ...]:
+    if isinstance(formulas, str):
+        raise TypeError("pass a list of formulas, not a single string")
+    args = tuple(as_formula(f) for f in formulas)
+    if not args:
+        raise ValueError("needs at least one formula")
+    return args
+
+
 _BINARY_KIND: dict[type, str] = {And: "and", Or: "or", Implies: "implies", Iff: "iff"}
 
 
@@ -175,6 +253,9 @@ def _render(f: Formula, symbols: Mapping[str, str], parent: int, side: str) -> s
         )
     if isinstance(f, Not):
         return symbols["not"] + _render(f.arg, symbols, _PRECEDENCE["not"], "")
+    if isinstance(f, _Count):
+        inner = ", ".join(_render(a, symbols, 0, "") for a in f.args)
+        return f"{_COUNT_NAME[type(f)]}({inner})"
     kind = _BINARY_KIND[type(f)]
     prec = _PRECEDENCE[kind]
     assert isinstance(f, _Binary)
@@ -195,6 +276,7 @@ _TOKEN = re.compile(
       | (?P<not>~|!|¬)
       | (?P<lpar>\()
       | (?P<rpar>\))
+      | (?P<comma>,)
       | (?P<top>⊤)
       | (?P<bot>⊥)
       | (?P<word>[^\W\d]\w*)
@@ -259,7 +341,10 @@ class _Parser:
             raise FormulaSyntaxError("empty formula")
         f = self.iff()
         if self.i != len(self.tokens):
-            raise self.fail(f"unexpected {self.tokens[self.i][1]!r}")
+            hint = ""
+            if self.tokens[self.i][0] == "atom" and self.tokens[self.i - 1][0] == "atom":
+                hint = " (an event name is one word: join words with '_')"
+            raise self.fail(f"unexpected {self.tokens[self.i][1]!r}{hint}")
         return f
 
     def iff(self) -> Formula:
@@ -299,7 +384,10 @@ class _Parser:
     def primary(self) -> Formula:
         kind = self.peek()
         if kind == "atom":
-            return Atom(self.take()[1])
+            _, name, _ = self.take()
+            if name.lower() in _COUNT_CLASS and self.peek() == "lpar":
+                return _COUNT_CLASS[name.lower()](self.arguments())
+            return Atom(name)
         if kind == "top":
             self.take()
             return Const(True)
@@ -317,6 +405,18 @@ class _Parser:
             raise self.fail("unexpected end of formula")
         raise self.fail(f"unexpected {self.tokens[self.i][1]!r}")
 
+    def arguments(self) -> tuple[Formula, ...]:
+        """The parenthesised, comma-separated arguments of a function form."""
+        self.take()
+        args = [self.iff()]
+        while self.peek() == "comma":
+            self.take()
+            args.append(self.iff())
+        if self.peek() != "rpar":
+            raise self.fail("expected ',' or ')'")
+        self.take()
+        return tuple(args)
+
 
 def parse(text: str) -> Formula:
     """Parse a propositional formula.
@@ -331,6 +431,15 @@ def parse(text: str) -> Formula:
 
 def as_formula(f: Formula | str) -> Formula:
     return parse(f) if isinstance(f, str) else f
+
+
+def as_knowledge(given: Sequence[Formula | str] | Formula | str | None) -> tuple[Formula, ...]:
+    """Background knowledge as a tuple of formulas (``None``: nothing is known)."""
+    if given is None:
+        return ()
+    if isinstance(given, (str, Formula)):
+        return (as_formula(given),)
+    return tuple(as_formula(f) for f in given)
 
 
 def collect_atoms(formulas: Iterable[Formula]) -> tuple[str, ...]:
@@ -374,12 +483,15 @@ class WorldSpace:
         Worlds that agree on every formula are equivalent for coherence and are merged.
     assignments : ndarray of bool, shape (k, n_atoms)
         A representative truth assignment for every row of ``W``.
+    given
+        Background knowledge: only worlds that satisfy these formulas are listed.
     """
 
     formulas: tuple[Formula, ...]
     atoms: tuple[str, ...]
     W: np.ndarray
     assignments: np.ndarray
+    given: tuple[Formula, ...] = ()
 
     def describe_world(self, row: int) -> str:
         """Representative assignment as a conjunction of literals, e.g. ``A ∧ ¬B``."""
@@ -402,6 +514,7 @@ def pattern_keys(W: np.ndarray) -> np.ndarray:
 def world_space(
     formulas: Sequence[Formula | str],
     atoms: Sequence[str] | None = None,
+    given: Sequence[Formula | str] | Formula | str | None = None,
 ) -> WorldSpace:
     """Enumerate worlds and the truth-value matrix of ``formulas``.
 
@@ -411,9 +524,18 @@ def world_space(
         Formulas or strings in the syntax of :func:`parse`.
     atoms
         Atom order. Defaults to order of first appearance; must cover every atom used.
+    given
+        Background knowledge: formulas that hold in every world. Worlds that violate one of
+        them are dropped.
+
+    Raises
+    ------
+    ContradictoryKnowledgeError
+        If no world satisfies ``given``.
     """
     fs = tuple(as_formula(f) for f in formulas)
-    found = collect_atoms(fs)
+    known = as_knowledge(given)
+    found = collect_atoms([*fs, *known])
     if atoms is None:
         atom_names = found
     else:
@@ -425,6 +547,9 @@ def world_space(
             raise ValueError(f"formulas use atoms missing from `atoms`: {missing}")
     worlds = enumerate_worlds(len(atom_names))
     values = {a: worlds[:, i] for i, a in enumerate(atom_names)}
+    if known:
+        worlds = worlds[_admissible(known, values, worlds.shape[0])]
+        values = {a: worlds[:, i] for i, a in enumerate(atom_names)}
     full = np.empty((worlds.shape[0], len(fs)), dtype=bool)
     for j, f in enumerate(fs):
         full[:, j] = np.broadcast_to(f.evaluate(values), (worlds.shape[0],))
@@ -436,4 +561,30 @@ def world_space(
         atoms=atom_names,
         W=full[first].astype(float),
         assignments=worlds[first],
+        given=known,
     )
+
+
+def _admissible(known: Sequence[Formula], values: Mapping[str, Any], n: int) -> np.ndarray:
+    """Mask of the worlds that satisfy every formula of ``known``."""
+    truth = np.stack([np.broadcast_to(f.evaluate(values), (n,)) for f in known])
+    mask = truth.all(axis=0)
+    if not mask.any():
+        kept = drop_redundant(range(len(known)), lambda ix: not truth[ix].all(axis=0).any())
+        raise ContradictoryKnowledgeError([known[i] for i in kept])
+    return mask
+
+
+def drop_redundant(items: Iterable[int], conflicting: Callable[[list[int]], bool]) -> list[int]:
+    """Deletion filter: a subset of ``items`` that conflicts while no proper subset does.
+
+    ``conflicting`` must be monotone (adding items keeps a conflict) and true for ``items``.
+    Every item is dropped if the rest still conflicts; an item kept once stays necessary,
+    because later subsets are smaller.
+    """
+    kept = list(items)
+    for i in list(kept):
+        rest = [j for j in kept if j != i]
+        if rest and conflicting(rest):
+            kept = rest
+    return kept

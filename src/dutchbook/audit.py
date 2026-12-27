@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Literal
 
 import numpy as np
@@ -16,13 +16,40 @@ from dutchbook.coherence import (
     coherence_distance,
     find_dutch_book,
 )
-from dutchbook.dominance import DominanceCertificate, dominance_certificate
-from dutchbook.logic import Formula, WorldSpace, as_formula, collect_atoms, world_space
+from dutchbook.dominance import (
+    WEIGHTS_NEED_BRIER,
+    DominanceCertificate,
+    dominance_certificate,
+)
+from dutchbook.logic import (
+    Formula,
+    WorldSpace,
+    as_formula,
+    as_knowledge,
+    collect_atoms,
+    world_space,
+)
 from dutchbook.oracle import MilpOracle, find_dutch_book_cg
-from dutchbook.projection import Projection, euclidean_projection, kl_projection
+from dutchbook.projection import (
+    Projection,
+    box_gap,
+    check_weights,
+    euclidean_projection,
+    kl_projection,
+)
+from dutchbook.quotes import (
+    QuoteLike,
+    Quotes,
+    as_quotes,
+    find_quote_book,
+    quote_book,
+    quote_distance,
+)
 
+Knowledge = Sequence[Formula | str] | Formula | str | None
 Divergence = Literal["brier", "kl"]
 Method = Literal["auto", "enumerate", "column-generation"]
+_DISTANCES: tuple[Literal["linf", "l1", "l2"], ...] = ("linf", "l1", "l2")
 ENUMERATION_ATOMS = 16
 """``method="auto"`` enumerates worlds up to this many atoms and generates columns beyond."""
 
@@ -38,7 +65,7 @@ class Audit:
     labels : tuple of str
         Display name of every formula.
     forecasts : ndarray
-        The audited forecasts.
+        The audited forecasts (``nan`` where a bid and an ask were given instead).
     book : DutchBook
         Optimal Dutch book for the requested stake norm (all-zero stakes if coherent).
     distances : dict
@@ -47,6 +74,8 @@ class Audit:
     exhaustive : bool
         True when ``space`` lists every distinct world. With column generation ``space``
         holds only the generated worlds; the guaranteed profit is still certified for all.
+    quotes : Quotes or None
+        Bids and asks, when the audit was made against quotes with a spread.
     """
 
     space: WorldSpace
@@ -55,15 +84,21 @@ class Audit:
     book: DutchBook
     distances: dict[str, float]
     exhaustive: bool = True
+    quotes: Quotes | None = None
 
     @property
     def coherent(self) -> bool:
+        """True when no Dutch book exists (quotes with a spread: they avoid sure loss)."""
         return self.book.coherent
 
 
 @dataclass(frozen=True)
 class Repair:
-    """Coherentized forecasts with their accuracy-dominance certificate."""
+    """Coherentized forecasts with their accuracy-dominance certificate.
+
+    With ``weights`` the projection minimises the weighted squared distance and the
+    certificate refers to the weighted Brier score.
+    """
 
     space: WorldSpace
     labels: tuple[str, ...]
@@ -72,31 +107,26 @@ class Repair:
     divergence: Divergence
     projection: Projection
     certificate: DominanceCertificate
+    weights: np.ndarray | None = None
 
 
-def _prepare(
-    formulas: Sequence[Formula | str],
-    forecasts: Sequence[float] | np.ndarray,
-    labels: Sequence[str] | None,
-    atoms: Sequence[str] | None,
-) -> tuple[WorldSpace, np.ndarray, tuple[str, ...]]:
-    fs = [as_formula(f) for f in formulas]
-    space = world_space(fs, atoms)
-    q = check_forecasts(forecasts, len(fs))
+def _names(fs: Sequence[Formula], labels: Sequence[str] | None) -> tuple[str, ...]:
     names = tuple(labels) if labels is not None else tuple(str(f) for f in fs)
     if len(names) != len(fs):
         raise ValueError("labels must match formulas in length")
-    return space, q, names
+    return names
 
 
 def audit(
     formulas: Sequence[Formula | str],
-    forecasts: Sequence[float] | np.ndarray,
+    forecasts: Sequence[float] | np.ndarray | None = None,
     labels: Sequence[str] | None = None,
     stake_norm: StakeNorm = "l1",
     atoms: Sequence[str] | None = None,
     tol: float = DEFAULT_TOL,
     method: Method = "auto",
+    given: Knowledge = None,
+    quotes: Quotes | Sequence[QuoteLike] | None = None,
 ) -> Audit:
     """Test ``forecasts`` for coherence and price the Dutch book against them.
 
@@ -114,12 +144,41 @@ def audit(
         ``"enumerate"`` lists all worlds (up to 22 atoms); ``"column-generation"`` prices
         the Dutch book with a MILP oracle and scales to many atoms; ``"auto"`` enumerates
         up to 16 atoms.
+    given
+        Background knowledge: formulas that hold in every world, for example ``["B -> A"]``
+        or ``["exactly_one(A, B, C)"]``. The book then has to win only in the worlds that
+        satisfy them.
+    quotes
+        Instead of ``forecasts``: one entry per formula, a probability or a pair
+        ``(bid, ask)`` with ``None`` for a side that is not quoted. The bettor buys at the
+        ask and sells at the bid. Quotes whose bids equal their asks are point forecasts.
+
+    Raises
+    ------
+    ContradictoryKnowledgeError
+        If no world satisfies ``given``.
     """
-    if _use_column_generation(formulas, atoms, method):
-        return _audit_cg(formulas, forecasts, labels, stake_norm, atoms, tol)
-    space, q, names = _prepare(formulas, forecasts, labels, atoms)
+    fs = [as_formula(f) for f in formulas]
+    names = _names(fs, labels)
+    if (forecasts is None) == (quotes is None):
+        raise ValueError("pass either forecasts or quotes")
+    box = None if quotes is None else as_quotes(quotes, len(fs))
+    if box is not None and box.point:
+        forecasts, box = box.bid, None
+    if box is not None:
+        q = np.where(box.bid == box.ask, box.bid, np.nan)
+    else:
+        q = check_forecasts(forecasts if forecasts is not None else [], len(fs))
+    known = as_knowledge(given)
+    if _use_column_generation(fs, atoms, method, known):
+        return _audit_cg(fs, q, names, stake_norm, atoms, tol, known, box)
+    space = world_space(fs, atoms, known)
+    if box is not None:
+        book = find_quote_book(space.W, box, stake_norm, tol)
+        distances = {str(n): quote_distance(space.W, box, n).value for n in _DISTANCES}
+        return Audit(space, names, q, book, distances, quotes=box)
     book = find_dutch_book(space.W, q, stake_norm, tol)
-    distances = {n: coherence_distance(space.W, q, n).value for n in ("linf", "l1", "l2")}
+    distances = {str(n): coherence_distance(space.W, q, n).value for n in _DISTANCES}
     return Audit(space, names, q, book, distances)
 
 
@@ -132,6 +191,8 @@ def repair(
     tol: float = DEFAULT_TOL,
     eps: float = 1e-6,
     method: Method = "auto",
+    given: Knowledge = None,
+    weights: Sequence[float] | np.ndarray | None = None,
 ) -> Repair:
     """Project forecasts onto the coherent polytope and certify the improvement.
 
@@ -139,32 +200,49 @@ def repair(
     ``Brier(q, w) - Brier(p, w) ≥ ‖p - q‖²`` in every world ``w``; ``"kl"`` is the KL
     projection with the analogous log-score guarantee (``q`` clipped to
     ``[eps, 1 - eps]``). The guarantee concerns the whole forecast vector.
+
+    Parameters
+    ----------
+    given
+        Background knowledge: formulas that hold in every world. The guarantee then covers
+        the worlds that satisfy them, and no others.
+    weights
+        Positive confidence per forecast; a forecast with a larger weight moves less. The
+        projection minimises ``Σ_j w_j (p_j - q_j)²`` and the guarantee is about the
+        *weighted* Brier score ``Σ_j w_j (y_j - W_wj)²``; the unweighted score can get worse
+        in some world. Weights of one change nothing. Not available for ``"kl"``.
     """
     if divergence not in ("brier", "kl"):
         raise ValueError("divergence must be 'brier' or 'kl'")
-    generated = _use_column_generation(formulas, atoms, method)
-    if generated:
-        fs = [as_formula(f) for f in formulas]
-        q = check_forecasts(forecasts, len(fs))
-        names = tuple(labels) if labels is not None else tuple(str(f) for f in fs)
-        oracle = MilpOracle(fs, atoms)
-        proj = (
-            euclidean_projection(oracle, q)
-            if divergence == "brier"
-            else kl_projection(oracle, q, eps=eps)
-        )
-        assignments = np.array([oracle.solve(_pin(v))[1] for v in proj.vertices])
-        space = WorldSpace(tuple(fs), oracle.atoms, proj.vertices, assignments)
-    else:
-        space, q, names = _prepare(formulas, forecasts, labels, atoms)
-        proj = (
-            euclidean_projection(space.W, q)
-            if divergence == "brier"
-            else kl_projection(space.W, q, eps=eps)
-        )
+    fs = [as_formula(f) for f in formulas]
+    names = _names(fs, labels)
+    q = check_forecasts(forecasts, len(fs))
+    w = check_weights(weights, len(fs))
+    if w is not None and divergence == "kl":
+        raise ValueError(WEIGHTS_NEED_BRIER)
+    known = as_knowledge(given)
+    generated = _use_column_generation(fs, atoms, method, known)
+    oracle = MilpOracle(fs, atoms, known) if generated else None
+    space = None if generated else world_space(fs, atoms, known)
+    source = oracle if space is None else space.W
+    assert source is not None
+    proj = (
+        euclidean_projection(source, q, weights=w)
+        if divergence == "brier"
+        else kl_projection(source, q, eps=eps)
+    )
+    if space is None:
+        assert oracle is not None
+        space = _generated_space(oracle, proj.vertices)
     scoring: Literal["brier", "log"] = "brier" if divergence == "brier" else "log"
-    cert = dominance_certificate(space.W, proj.q, proj.point, scoring, proj.gap, tol)
-    return Repair(space, names, q, proj.point, divergence, proj, cert)
+    cert = dominance_certificate(space.W, proj.q, proj.point, scoring, proj.gap, tol, w)
+    return Repair(space, names, q, proj.point, divergence, proj, cert, w)
+
+
+def _generated_space(oracle: MilpOracle, vertices: np.ndarray) -> WorldSpace:
+    """World space of generated vertices, with an admissible assignment for each."""
+    assignments = np.array([oracle.solve(_pin(v))[1] for v in vertices])
+    return WorldSpace(oracle.formulas, oracle.atoms, vertices, assignments, oracle.given)
 
 
 def _pin(vertex: np.ndarray) -> np.ndarray:
@@ -173,49 +251,62 @@ def _pin(vertex: np.ndarray) -> np.ndarray:
 
 
 def _use_column_generation(
-    formulas: Sequence[Formula | str], atoms: Sequence[str] | None, method: Method
+    formulas: Sequence[Formula],
+    atoms: Sequence[str] | None,
+    method: Method,
+    known: Sequence[Formula] = (),
 ) -> bool:
     if method not in ("auto", "enumerate", "column-generation"):
         raise ValueError("method must be 'auto', 'enumerate' or 'column-generation'")
     if method != "auto":
         return method == "column-generation"
-    n = len(atoms) if atoms is not None else len(collect_atoms(as_formula(f) for f in formulas))
+    n = len(atoms) if atoms is not None else len(collect_atoms([*formulas, *known]))
     return n > ENUMERATION_ATOMS
 
 
 def _audit_cg(
-    formulas: Sequence[Formula | str],
-    forecasts: Sequence[float] | np.ndarray,
-    labels: Sequence[str] | None,
+    fs: Sequence[Formula],
+    q: np.ndarray,
+    names: tuple[str, ...],
     stake_norm: StakeNorm,
     atoms: Sequence[str] | None,
     tol: float,
+    known: Sequence[Formula],
+    box: Quotes | None,
 ) -> Audit:
-    fs = [as_formula(f) for f in formulas]
-    q = check_forecasts(forecasts, len(fs))
-    names = tuple(labels) if labels is not None else tuple(str(f) for f in fs)
-    if len(names) != len(fs):
-        raise ValueError("labels must match formulas in length")
-    oracle = MilpOracle(fs, atoms)
+    oracle = MilpOracle(fs, atoms, known)
+    proj, diff = _nearest(oracle, q, box)
+    dist = float(np.linalg.norm(diff))
     if stake_norm == "l2":
-        proj = euclidean_projection(oracle, q)
-        dist = float(np.linalg.norm(proj.point - q))
-        assignments = np.array([oracle.solve(_pin(v))[1] for v in proj.vertices])
-        if dist <= tol:
+        # margin >= -gap/2 in every world (Frank-Wolfe gap of the squared distance)
+        profit = max(dist - proj.gap / (2.0 * dist), 0.0) if dist > tol else 0.0
+        if profit <= tol:
             book = DutchBook(
                 np.zeros(len(fs)), np.zeros(len(proj.vertices)), 0.0, "l2", proj.weights, True
             )
+        elif box is not None:
+            book = quote_book(proj.vertices, box, diff / dist, "l2", proj.weights, tol)
+            book = replace(book, profit=profit)
         else:
-            stakes = (proj.point - q) / dist
+            stakes = diff / dist
             payoffs = (proj.vertices - q) @ stakes
-            # margin >= -gap/2 in every world (Frank-Wolfe gap of the squared distance)
-            profit = max(dist - proj.gap / (2.0 * dist), 0.0)
             book = DutchBook(stakes, payoffs, profit, "l2", proj.weights, False)
-        space = WorldSpace(tuple(fs), oracle.atoms, proj.vertices, assignments)
-        return Audit(space, names, q, book, {"l2": dist}, exhaustive=False)
-    cg = find_dutch_book_cg(fs, q, stake_norm, tol, oracle=oracle)
-    proj = euclidean_projection(oracle, q)
-    space = WorldSpace(tuple(fs), oracle.atoms, cg.worlds, cg.assignments)
+        space = _generated_space(oracle, proj.vertices)
+        return Audit(space, names, q, book, {"l2": dist}, exhaustive=False, quotes=box)
+    cg = find_dutch_book_cg(
+        fs, q if box is None else None, stake_norm, tol, oracle=oracle, quotes=box
+    )
+    space = WorldSpace(tuple(fs), oracle.atoms, cg.worlds, cg.assignments, oracle.given)
     key = "linf" if stake_norm == "l1" else "l1"
-    distances = {key: cg.book.profit, "l2": float(np.linalg.norm(proj.point - q))}
-    return Audit(space, names, q, cg.book, distances, exhaustive=False)
+    distances = {key: cg.book.profit, "l2": dist}
+    return Audit(space, names, q, cg.book, distances, exhaustive=False, quotes=box)
+
+
+def _nearest(
+    oracle: MilpOracle, q: np.ndarray, box: Quotes | None
+) -> tuple[Projection, np.ndarray]:
+    """Euclidean projection and the difference to the forecasts (or to the quoted box)."""
+    if box is not None:
+        return box_gap(oracle, box.lower, box.upper)
+    proj = euclidean_projection(oracle, q)
+    return proj, proj.point - q
