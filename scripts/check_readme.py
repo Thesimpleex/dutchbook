@@ -50,6 +50,8 @@ def main() -> int:
         f"{ci['mean_arbitrage_after_renorm']['ci95'][1]:.3f}",
         "bookable": pct(o["share_dutch_bookable"], 2),
         "5pct": pct(o["share_arbitrage_ge_5pct"]),
+        "5pct ci": f"{pct(ci['share_arbitrage_ge_5pct']['ci95'][0])} to "
+        f"{pct(ci['share_arbitrage_ge_5pct']['ci95'][1])}",
         "10pct": pct(o["share_arbitrage_ge_10pct"]),
         "5pct renormalised": pct(o["share_arbitrage_ge_5pct_after_renorm"]),
         "5pct renormalised ci": f"{pct(ci['share_arbitrage_ge_5pct_after_renorm']['ci95'][0])} to "
@@ -100,18 +102,19 @@ def main() -> int:
         }
     )
     ext = res["extensions"]
-    ties = ext["threshold_ties"]
-    for t in ("0.01", "0.05", "0.1"):
-        a, b = ties[f"as_stated_{t}"], ties[f"renormalised_{t}"]
-        expected[f"ties {t}"] = (
-            f"{pct(a['share_published'])} becomes {pct(a['share_counting_all_ties'])} as stated"
-        )
-        expected[f"ties {t} renormalised"] = pct(b["share_counting_all_ties"])
-    expected["ties at 5%"] = f"{ties['as_stated_0.05']['tuples_at_the_threshold']:,} tuples lie"
+    ties = fb["thresholds"]["tuples_exactly_at"]
+    expected["ties"] = (
+        f"{ties['0.05']:,} lie exactly at 5% as stated and {ties['0.05_after_renorm']:,} after "
+        "renormalising"
+    )
     val, quotes = res["validation"], ext["quotes"]
     knowledge, conflicts = ext["background_knowledge"], ext["minimal_conflicts"]
     assert conflicts["failures"] == 0
-    assert quotes["max_abs_difference_bid_equal_ask_vs_point"] == 0.0
+    many = ext["generated_worlds"]
+    assert many["false_dutch_books_euclidean_stakes"] == 0
+    errors = [
+        many[f"max_abs_error_{kind}_exclusive_outcomes"] for kind in ("profit", "tightest_quotes")
+    ]
     assert ext["weights"]["max_abs_difference_weights_of_one_vs_none"] == 0.0
     worse = ext["weights"]["instances_where_the_unweighted_score_rises_in_some_world"]
     readme = {
@@ -143,23 +146,22 @@ def main() -> int:
         },
         "duality": f"{val['random_instances']:,} instances: largest difference "
         f"{max(val['max_abs_duality_error'].values()):.1e}",
-        "projection": f"{val['projection_instances_vs_brute_force']:,} instances: largest "
-        f"difference {val['max_abs_error_projection_vs_brute_force']:.1e}",
+        "projection": f"{val['projection_instances_vs_brute_force']:,} instances against exact "
+        f"enumeration: largest difference {val['max_abs_error_projection_vs_brute_force']:.1e}",
+        "bid equal to ask": f"{quotes['instances']:,} instances: largest difference "
+        f"{max(quotes['max_abs_difference_bid_equal_ask_vs_point_program'].values()):.1e}",
         "quotes": f"{quotes['instances']:,} instances against vertex enumeration: largest "
         f"difference {quotes['max_abs_error_profit_vs_vertex_enumeration']:.1e}",
-        "knowledge": f"{knowledge['instances']} instances, integer program against enumeration: "
-        "largest difference "
-        f"{knowledge['max_abs_difference_column_generation_vs_enumeration']:.1e}",
+        "knowledge": f"{knowledge['instances']} instances, with listed and with generated worlds: "
+        f"largest difference {knowledge['max_abs_error_vs_reference_program']:.1e}",
+        "generated": f"{many['instances']} instances with a known answer: no false Dutch book; "
+        f"largest error of profit and tightest quotes {max(errors):.1e}",
         "conflicts": f"Conflicts, {conflicts['instances']} instances",
         "weights": f"In {worse} of {ext['weights']['instances']:,} random instances",
-        "ties": f"the {pct(o['share_arbitrage_ge_5pct'])} become "
-        f"{pct(ties['as_stated_0.05']['share_counting_all_ties'])}",
-        "ties renormalised": f"the {pct(o['share_arbitrage_ge_5pct_after_renorm'])} become "
-        f"{pct(ties['renormalised_0.05']['share_counting_all_ties'])}",
     }
     missing = 0
     for name, wanted in (("README.md", readme), ("docs/forecastbench.md", expected)):
-        text = " ".join((ROOT / name).read_text().split())
+        text = " ".join((ROOT / name).read_text(encoding="utf-8").split())
         for k, v in wanted.items():
             if v not in text:
                 missing += 1

@@ -34,6 +34,8 @@ jobs:
         run: mypy src
       - name: Test
         run: pytest
+      - name: Numbers in the documentation match the results file
+        run: python scripts/check_readme.py
       - name: Installed wheel works outside the repository
         run: |
           python -m pip wheel --no-deps -w dist .
@@ -42,3 +44,23 @@ jobs:
           /tmp/user/bin/dutchbook
           /tmp/user/bin/dutchbook demo
           /tmp/user/bin/dutchbook demo market
+
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.13"
+          cache: pip
+          cache-dependency-path: pyproject.toml
+      - name: Install
+        run: python -m pip install -e ".[dev]"
+      - name: Test
+        run: pytest
+      - name: Redirected output
+        shell: cmd
+        run: |
+          dutchbook demo > demo.txt
+          dutchbook demo market > market.txt
+          type demo.txt
