@@ -29,7 +29,7 @@ The **coherent polytope** is the set of probabilities that some probability meas
 worlds induces,
 
 ```math
-C=\{W^\top\lambda:\ \lambda\in\Delta\}=\operatorname{conv}\{W_{w\cdot}\}.
+C=\{W^\top\lambda:\ \lambda\in\Delta\}=\mathrm{conv}\{W_{w\cdot}\}.
 ```
 
 A bettor chooses stakes $`s\in\mathbb R^m`$ (positive: buy the contract from the forecaster at
@@ -211,7 +211,7 @@ restrict the worlds. Let $`K`$ be the set of statements and $`W^K`$ the rows of 
 worlds in which all of them are true. The coherent set becomes
 
 ```math
-C_K=\operatorname{conv}\{W^K_{w\cdot}\}\subseteq C ,
+C_K=\mathrm{conv}\{W^K_{w\cdot}\}\subseteq C ,
 ```
 
 and every result of sections 1 to 3 holds with $`C_K`$ in place of $`C`$, because the proofs use
