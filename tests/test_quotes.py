@@ -13,6 +13,7 @@ from dutchbook import (
     find_dutch_book,
     find_dutch_book_cg,
     price_from_decimal_odds,
+    tighten,
     world_space,
 )
 from dutchbook.batch import box_distances
@@ -21,6 +22,7 @@ from dutchbook.quotes import as_quotes, find_quote_book, quote_distance
 from reference import (
     box_distance_by_vertices,
     exclusive_outcomes_profit,
+    exclusive_outcomes_range,
     random_formulas,
     random_quotes,
     range_by_vertices,
@@ -345,3 +347,45 @@ def test_forecasts_and_quotes_exclude_each_other():
         audit(["A"], [0.5], quotes=[(0.4, 0.6)])
     with pytest.raises(ValueError, match="either forecasts or quotes"):
         audit(["A"])
+
+
+# --- many worlds -----------------------------------------------------------------------------
+
+
+def test_tightest_quotes_with_generated_worlds_equal_the_full_programs(rng, monkeypatch):
+    names = [f"x{i}" for i in range(6)]
+    for k in range(6):
+        fs = random_formulas(rng, names, 8)
+        measure = rng.dirichlet(np.full(world_space(fs).W.shape[0], 0.2))
+        mid = np.clip(world_space(fs).W.T @ measure + (k % 2) * rng.normal(0, 0.15, 8), 0, 1)
+        quotes = Quotes(np.clip(mid - 0.04, 0, 1), np.clip(mid + 0.04, 0, 1))
+        full = coherent_quotes(fs, quotes, widen=True)  # at most 64 worlds: all at once
+        monkeypatch.setattr(tighten, "FEW_WORLDS", 0)
+        listed = coherent_quotes(fs, quotes, widen=True)
+        monkeypatch.setattr(tighten, "ENUMERATION_ATOMS", 0)
+        generated = coherent_quotes(fs, quotes, widen=True)
+        monkeypatch.undo()
+        for other in (listed, generated):
+            np.testing.assert_allclose(other.bid, full.bid, atol=1e-8)
+            np.testing.assert_allclose(other.ask, full.ask, atol=1e-8)
+            assert other.widening == pytest.approx(full.widening, abs=1e-9)
+
+
+def test_tightest_quotes_and_bounds_for_thirty_outcomes(rng):
+    names = [f"x{i}" for i in range(30)]
+    share = rng.dirichlet(np.ones(30))
+    bid, ask = np.clip(share - 0.01, 0, 1), np.clip(share + 0.01, 0, 1)
+    known = [exactly_one(names)]
+    tight = coherent_quotes(names, Quotes(bid, ask), given=known)
+    low, high = exclusive_outcomes_range(bid, ask)
+    np.testing.assert_allclose(tight.bid, low, atol=1e-8)
+    np.testing.assert_allclose(tight.ask, high, atol=1e-8)
+    b = extension_bounds(names[:29], share[:29], "x28 | x29", given=known)
+    assert b.lower == pytest.approx(share[28:].sum(), abs=1e-8)
+    assert b.upper == pytest.approx(share[28:].sum(), abs=1e-8)
+    assert b.lower_measure @ b.space.W[:, 29] == pytest.approx(b.lower)
+    # independent events: the Fréchet bounds
+    b = extension_bounds(names[:20], np.full(20, 0.6), "x0 & x1")
+    assert (b.lower, b.upper) == (pytest.approx(0.2), pytest.approx(0.6))
+    with pytest.raises(IncoherentForecastsError):
+        extension_bounds([*names[:20], "x0 & x1"], [0.1] * 20 + [0.5], "x2")

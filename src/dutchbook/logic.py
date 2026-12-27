@@ -460,8 +460,8 @@ def enumerate_worlds(n_atoms: int) -> np.ndarray:
         raise ValueError("n_atoms must be non-negative")
     if n_atoms > MAX_ATOMS:
         raise ValueError(
-            f"{n_atoms} atoms exceed the enumeration limit of {MAX_ATOMS}; "
-            "use column generation (dutchbook.oracle) for larger problems"
+            f"{n_atoms} basic events exceed the enumeration limit of {MAX_ATOMS}; audits, "
+            "repairs and quotes go beyond it with column generation"
         )
     idx = np.arange(1 << n_atoms, dtype=np.uint32)
     cols = [((idx >> np.uint32(n_atoms - 1 - i)) & np.uint32(1)) == 0 for i in range(n_atoms)]

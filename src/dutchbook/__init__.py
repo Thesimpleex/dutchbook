@@ -52,12 +52,8 @@ from dutchbook.projection import (
     kl_divergence,
     kl_projection,
 )
-from dutchbook.quotes import (
-    CoherentQuotes,
-    Quotes,
-    coherent_quotes,
-    price_from_decimal_odds,
-)
+from dutchbook.quotes import Quotes, price_from_decimal_odds
+from dutchbook.tighten import CoherentQuotes, coherent_quotes
 
 __all__ = [
     "Audit",

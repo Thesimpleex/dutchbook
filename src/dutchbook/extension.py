@@ -17,8 +17,16 @@ from dataclasses import dataclass
 import numpy as np
 
 from dutchbook._lp import INFEASIBLE, solve_lp
+from dutchbook.audit import ENUMERATION_ATOMS
 from dutchbook.coherence import DEFAULT_TOL, check_forecasts, coherence_distance
-from dutchbook.logic import Formula, WorldSpace, as_formula, world_space
+from dutchbook.logic import (
+    Formula,
+    WorldSpace,
+    as_formula,
+    as_knowledge,
+    collect_atoms,
+    world_space,
+)
 from dutchbook.quotes import (
     IncoherentForecastsError,
     QuoteLike,
@@ -27,6 +35,7 @@ from dutchbook.quotes import (
     measure_range,
     quote_distance,
 )
+from dutchbook.tighten import extreme_values
 
 __all__ = ["ExtensionBounds", "IncoherentForecastsError", "extension_bounds"]
 
@@ -35,8 +44,9 @@ __all__ = ["ExtensionBounds", "IncoherentForecastsError", "extension_bounds"]
 class ExtensionBounds:
     """Interval of coherent probabilities for a new formula.
 
-    ``lower_measure`` and ``upper_measure`` are probability measures over the distinct
-    worlds of ``space`` that attain the two ends.
+    ``lower_measure`` and ``upper_measure`` are probability measures over the worlds of
+    ``space`` that attain the two ends. ``space`` holds every distinct world up to 16 basic
+    events, and only the generated ones beyond.
     """
 
     lower: float
@@ -70,8 +80,11 @@ def extension_bounds(
     """
     fs = [as_formula(f) for f in formulas]
     psi = as_formula(target)
-    space = world_space([*fs, psi], given=given)
+    known = as_knowledge(given)
     m = len(fs)
+    if len(collect_atoms([*fs, psi, *known])) > ENUMERATION_ATOMS:
+        return _generated_bounds(fs, psi, _box(forecasts, quotes, m), known, tol)
+    space = world_space([*fs, psi], given=known)
     W = space.W[:, :m]
     t = space.W[:, m]
     if quotes is not None:
@@ -115,6 +128,29 @@ def extension_bounds(
         out.append((float(sign * res.fun), np.clip(res.x, 0.0, None)))
     (lo, lam_lo), (hi, lam_hi) = out[0], out[1]
     return ExtensionBounds(max(lo, 0.0), min(hi, 1.0), lam_lo, lam_hi, space)
+
+
+def _box(
+    forecasts: Sequence[float] | np.ndarray | None,
+    quotes: Quotes | Sequence[QuoteLike] | None,
+    m: int,
+) -> Quotes:
+    if (forecasts is None) == (quotes is None):
+        raise ValueError("pass either forecasts or quotes")
+    if quotes is not None:
+        return as_quotes(quotes, m)
+    q = check_forecasts(forecasts if forecasts is not None else [], m)
+    return Quotes(q, q)
+
+
+def _generated_bounds(
+    fs: Sequence[Formula], psi: Formula, box: Quotes, known: Sequence[Formula], tol: float
+) -> ExtensionBounds:
+    """The target as one more formula with the empty quote 0 to 1, with generated worlds."""
+    quotes = Quotes(np.append(box.bid, 0.0), np.append(box.ask, 1.0))
+    x = extreme_values([*fs, psi], quotes, [len(fs)], known, tol=tol)
+    lower, upper = max(float(x.lower[0]), 0.0), min(float(x.upper[0]), 1.0)
+    return ExtensionBounds(lower, upper, x.lower_measures[0], x.upper_measures[0], x.space)
 
 
 def _quote_bounds(

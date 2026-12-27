@@ -43,7 +43,6 @@ from dutchbook.coherence import (
     StakeNorm,
     check_matrix,
 )
-from dutchbook.logic import Formula, WorldSpace, as_formula, world_space
 from dutchbook.projection import box_gap
 
 QuoteLike = float | Sequence[float | None]
@@ -254,90 +253,35 @@ def quote_book(
     return DutchBook(stakes, payoffs, profit, stake_norm, weights, False, prices)
 
 
+def extreme_measure(
+    W: np.ndarray, lower: np.ndarray, upper: np.ndarray, cost: np.ndarray
+) -> tuple[np.ndarray, np.ndarray, float]:
+    """Measure λ over the rows of ``W`` with ``lower ≤ Wᵀλ ≤ upper`` that minimises ``cost·λ``.
+
+    Also returns the multipliers ``y`` of the formulas and ``z`` of ``Σλ = 1``: a further world
+    ``v`` can lower the value only if its own cost is below ``y·v + z``.
+    """
+    k, m = W.shape
+    res = solve_lp(
+        cost,
+        A_ub=np.vstack([W.T, -W.T]),
+        b_ub=np.concatenate([upper, -lower]),
+        A_eq=np.ones((1, k)),
+        b_eq=[1.0],
+        bounds=[(0, None)] * k,
+    )
+    if res.status == INFEASIBLE:
+        raise IncoherentForecastsError(quote_distance(W, Quotes(lower, upper)).value)
+    if not res.success:
+        raise RuntimeError(f"extension LP failed: {res.message}")
+    y = res.ineqlin.marginals[:m] - res.ineqlin.marginals[m:]
+    return np.clip(res.x, 0.0, None), y, float(res.eqlin.marginals[0])
+
+
 def measure_range(
     W: np.ndarray, lower: np.ndarray, upper: np.ndarray, target: np.ndarray
 ) -> tuple[tuple[float, np.ndarray], tuple[float, np.ndarray]]:
     """Smallest and largest ``target·λ`` over measures with ``lower ≤ Wᵀλ ≤ upper``."""
-    k = W.shape[0]
-    out = []
-    for sign in (1.0, -1.0):
-        res = solve_lp(
-            sign * target,
-            A_ub=np.vstack([W.T, -W.T]),
-            b_ub=np.concatenate([upper, -lower]),
-            A_eq=np.ones((1, k)),
-            b_eq=[1.0],
-            bounds=[(0, None)] * k,
-        )
-        if res.status == INFEASIBLE:
-            raise IncoherentForecastsError(quote_distance(W, Quotes(lower, upper)).value)
-        if not res.success:
-            raise RuntimeError(f"extension LP failed: {res.message}")
-        out.append((float(sign * res.fun), np.clip(res.x, 0.0, None)))
-    return out[0], out[1]
-
-
-@dataclass(frozen=True)
-class CoherentQuotes:
-    """Tightest coherent quotes implied by the quotes of a set of events.
-
-    Attributes
-    ----------
-    bid, ask : ndarray
-        Natural extension: the smallest and largest probability of every formula over the
-        coherent forecasts that fit inside all quotes.
-    quoted : Quotes
-        The quotes as entered.
-    widening : float
-        Amount added on both sides of every quote before tightening. Zero when the quotes
-        avoid sure loss; otherwise the guaranteed profit per unit of total stake, which is
-        the smallest uniform widening that removes the Dutch book.
-    space : WorldSpace
-    """
-
-    bid: np.ndarray
-    ask: np.ndarray
-    quoted: Quotes
-    widening: float
-    space: WorldSpace
-
-
-def coherent_quotes(
-    formulas: Sequence[Formula | str],
-    quotes: Quotes | Sequence[QuoteLike],
-    given: Sequence[Formula | str] | Formula | str | None = None,
-    widen: bool = False,
-    atoms: Sequence[str] | None = None,
-    tol: float = DEFAULT_TOL,
-) -> CoherentQuotes:
-    """Tightest coherent bid and ask for every formula (natural extension, two LPs each).
-
-    Parameters
-    ----------
-    quotes
-        One entry per formula: a probability or ``(bid, ask)`` with ``None`` for a missing side.
-    given
-        Background knowledge: formulas that hold in every world.
-    widen
-        What to do when the quotes admit a Dutch book. ``False`` raises; ``True`` first widens
-        every quote by the guaranteed profit, the smallest uniform change that removes it.
-
-    Raises
-    ------
-    IncoherentForecastsError
-        If the quotes admit a Dutch book and ``widen`` is false.
-    """
-    fs = [as_formula(f) for f in formulas]
-    space = world_space(fs, atoms, given)
-    qs = as_quotes(quotes, len(fs))
-    dist = quote_distance(space.W, qs).value
-    if dist > tol and not widen:
-        raise IncoherentForecastsError(dist)
-    widening = dist if dist > tol else 0.0
-    # at exactly the minimal widening the feasible set has no interior: leave solver tolerance
-    room = max(dist, 0.0) + (1e-9 if dist > 0 else 0.0)
-    lo, hi = np.maximum(qs.lower - room, 0.0), np.minimum(qs.upper + room, 1.0)
-    ends = [measure_range(space.W, lo, hi, space.W[:, j]) for j in range(len(fs))]
-    bid = np.array([max(low[0], 0.0) for low, _ in ends])
-    ask = np.array([min(high[0], 1.0) for _, high in ends])
-    return CoherentQuotes(bid, np.maximum(bid, ask), qs, widening, space)
+    low = extreme_measure(W, lower, upper, target)[0]
+    high = extreme_measure(W, lower, upper, -target)[0]
+    return (float(target @ low), low), (float(target @ high), high)

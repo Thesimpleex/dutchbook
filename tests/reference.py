@@ -1,11 +1,13 @@
-"""Slow, exact reference solvers that share no code with the package."""
+"""Reference solvers that share no code with the package."""
 
 from __future__ import annotations
 
 import itertools
+import re
 from collections.abc import Callable
 
 import numpy as np
+from scipy.optimize import linprog
 
 
 def truth_table(
@@ -20,6 +22,12 @@ def truth_table(
         if all(g(*world) for g in given or [])
     }
     return np.array(sorted(rows))
+
+
+def predicate(formula: str, atoms: list[str]) -> Callable[..., bool]:
+    """A formula of :func:`random_formulas` as a plain Python function of its atoms."""
+    text = re.sub(r"~(\w+)", r"(not \1)", formula).replace("<->", "==").replace("->", "<=")
+    return eval(f"lambda {', '.join(atoms)}: bool({text})")
 
 
 def lp_by_vertices(c: np.ndarray, A: np.ndarray, b: np.ndarray, E: np.ndarray, e: np.ndarray):
@@ -58,6 +66,21 @@ def box_distance_by_vertices(W: np.ndarray, bid: np.ndarray, ask: np.ndarray) ->
     return value
 
 
+def box_distance_by_lp(W: np.ndarray, bid: np.ndarray, ask: np.ndarray) -> float:
+    """The same distance from a separately written linear program, for more worlds."""
+    k, m = W.shape
+    ones = np.ones((m, 1))
+    res = linprog(
+        [0.0] * k + [1.0],
+        A_ub=np.block([[W.T, -ones], [-W.T, -ones]]),
+        b_ub=[*ask, *(-bid)],
+        A_eq=[[1.0] * k + [0.0]],
+        b_eq=[1.0],
+    )
+    assert res.status == 0
+    return float(res.fun)
+
+
 def range_by_vertices(W: np.ndarray, bid: np.ndarray, ask: np.ndarray, target: np.ndarray):
     """Smallest and largest ``target·lambda`` over measures whose forecasts lie in the box."""
     k = W.shape[0]
@@ -67,6 +90,14 @@ def range_by_vertices(W: np.ndarray, bid: np.ndarray, ask: np.ndarray, target: n
     low = lp_by_vertices(target, A, b, E, e)
     high = lp_by_vertices(-target, A, b, E, e)
     return None if low is None else (low, -high)
+
+
+def exclusive_outcomes_range(bid: np.ndarray, ask: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    """Tightest quotes for exactly one of ``n`` outcomes: what the others leave of one."""
+    return (
+        np.maximum(bid, 1.0 - (ask.sum() - ask)),
+        np.minimum(ask, 1.0 - (bid.sum() - bid)),
+    )
 
 
 def random_formulas(rng: np.random.Generator, atoms: list[str], n: int, depth: int = 3):
