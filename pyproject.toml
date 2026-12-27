@@ -5,7 +5,7 @@ build-backend = "hatchling.build"
 [project]
 name = "dutchbook"
 version = "0.2.0"
-description = "Find the Dutch book in any set of probability forecasts over logically related events, price it exactly, and repair the forecasts so that no outcome's Brier score gets worse."
+description = "Find the Dutch book in any set of probability forecasts over logically related events, price it exactly, and compute the closest coherent forecasts, whose total Brier score is no worse in any possible world."
 readme = "README.md"
 requires-python = ">=3.11"
 license = "MIT"

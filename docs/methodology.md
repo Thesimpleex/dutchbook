@@ -1,11 +1,12 @@
 # Methodology
 
-This note collects the derivations behind `dutchbook`. Notation: there are $n$ atomic
-events and $k$ distinct *worlds* (truth assignments, merged when they agree on every
-formula), $m$ formulas $\varphi_1,\dots,\varphi_m$, and the truth matrix
-$W\in\{0,1\}^{k\times m}$ with $W_{wj}=1$ iff $\varphi_j$ is true in world $w$. A forecaster
-quotes probabilities $q\in[0,1]^m$; $q_j$ is the price of a contract that pays $1$ if
-$\varphi_j$ is true. $\Delta$ is the probability simplex over worlds.
+This note collects the derivations behind `dutchbook`. Notation: there are $n$ *basic events*
+(single names such as `rain`, called atoms in the code) and $k$ distinct *worlds* (truth
+assignments, merged when they agree on every formula), $m$ formulas
+$\varphi_1,\dots,\varphi_m$, and the truth matrix $W\in\{0,1\}^{k\times m}$ with $W_{wj}=1$ iff
+$\varphi_j$ is true in world $w$. A forecaster quotes probabilities $q\in[0,1]^m$; $q_j$ is the
+price of a contract that pays $1$ if $\varphi_j$ is true. $\Delta$ is the probability simplex
+over worlds.
 
 Four results carry the package.
 
@@ -43,8 +44,8 @@ every world $w$.
 
 *Proof.* If $q=W^\top\lambda$ then $\sum_w\lambda_w\pi_w(s)=0$ for every $s$, so some
 $\pi_w(s)\le0$. If $q\notin C$, the separating hyperplane theorem gives $s$ with
-$s\cdot p<s\cdot q$ for all $p\in C$ (in particular for every row of $W$), which is
-$\pi_w(s)>0$ for every $w$. $\square$
+$s\cdot p>s\cdot q$ for all $p\in C$ (in particular for every row of $W$), which is
+$\pi_w(s)=s\cdot W_{w\cdot}-s\cdot q>0$ for every $w$. $\square$
 
 ### Pricing the book: LP duality
 
@@ -88,7 +89,8 @@ because $(q-p^{\ast})\cdot(v-p^{\ast})\le0$ for every $v\in C$ (the variational 
 characterises the projection).
 
 The optimal LP multipliers on the world constraints form a probability measure $\lambda^{\ast}$
-over worlds with $\|W^\top\lambda^{\ast}-q\|_*=V(q)$: the coherent forecast closest to $q$.
+over worlds with $\|W^\top\lambda^{\ast}-q\|_*=V(q)$: a coherent forecast closest to $q$ in that
+norm. It is unique for the Euclidean norm, but not in general for the other two.
 
 ### Elementary invariances (tested)
 
@@ -126,7 +128,9 @@ Frank-Wolfe** with exact line search: the directional derivative of $f$ along a 
 monotone, so the line minimiser is the root of one scalar equation. It starts at the
 barycentre of the extreme vertices along every coordinate (finite gradient), and stops when
 the Frank-Wolfe gap $\langle\nabla f(p),p-s\rangle$ is at most $10^{-10}$; this is an upper
-bound on $f(p)-f^{\ast}$ for any convex $f$.
+bound on $f(p)-f^{\ast}$ for any convex $f$. The guarantee below then compares with the *clipped*
+forecasts: against an original forecast of exactly 0 or 1 it says nothing in the worlds where that
+forecast is right.
 
 ### The accuracy-dominance certificate
 
@@ -156,9 +160,10 @@ With an approximate minimiser $p$ the margin
 $S(q,w)-S(p,w)-D(p,q)=\langle\nabla_pD(p,q),W_{w\cdot}-p\rangle$ is at least $-\mathrm{gap}$,
 because $\min_{v}\langle\nabla f(p),v-p\rangle=-\mathrm{gap}$ is exactly the Frank-Wolfe
 quantity the solver drives to zero. `dominance_certificate` therefore checks
-$\text{margin}\ge-\mathrm{gap}-10^{-9}$ in every distinct world; on enumerated problems the
-check covers all worlds, and with column generation the statement holds for all worlds by the
-same inequality because the gap is computed against the MILP oracle.
+$\text{margin}\ge-\mathrm{gap}-10^{-9}$ in every world it is given. On enumerated problems these are
+all worlds. Above 16 basic events only the generated worlds are checked one by one; for the others
+the same inequality applies, with a gap computed from a lower bound of the integer program over all
+worlds (section 8). The improvement reported as certain is then $D(p,q)-\mathrm{gap}$.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="figures/geometry-of-dominance-dark.png">
@@ -260,26 +265,28 @@ $\lambda$. Three consequences:
 
 - **No sure profit.** $V=0$ exactly when $C$ meets the box $B=\prod_j[b_j,a_j]$, that is, when some
   coherent forecast respects all quotes. Walley (1991) calls this *avoiding sure loss*. The
-  verdict "coherent" for quotes has this meaning.
+  verdict for quotes is therefore "no Dutch book" and not "coherent", a word that Walley reserves
+  for quotes that are also as tight as possible (the tightest quotes below).
 - **Point forecasts.** For $a=b=q$ the right-hand side is $\min_{p\in C}\|p-q\|_\infty$, the result of
-  section 1. The package returns the identical number in that case.
+  section 1, and the package uses the program of section 1 in that case.
 - **Widening.** Replacing every quote by $[b_j-t,\,a_j+t]$ reduces the profit to $\max(V-t,0)$. So
   $V$ is also the smallest uniform widening that removes the Dutch book.
 
 The other stake norms work the same way: $V$ is the distance from $C$ to $B$ in the dual norm.
 
-**Tightest coherent quotes.** If $V=0$, the sharpest prices implied by all quotes together are
+**Tightest quotes.** If $V=0$, the sharpest prices implied by all quotes together are
 
 $$
 b^{\ast}_j=\min_{p\in C\cap B}p_j,\qquad a^{\ast}_j=\max_{p\in C\cap B}p_j ,
 $$
 
-the *natural extension* of Walley (1991); two linear programs per event. They satisfy
-$b_j\le b^{\ast}_j\le a^{\ast}_j\le a_j$, and applying the operation twice changes nothing. A quote
-strictly wider than $[b^{\ast}_j,a^{\ast}_j]$ gives no sure profit, but the same position can be
-had at a better price by combining the others. If $V>0$ the set $C\cap B$ is empty; the quotes are
-then first widened by $V$. That is a convention: it moves all quotes by the same amount, unlike the
-Euclidean repair of point forecasts.
+the *natural extension* of Walley (1991); two linear programs per event, solved by column
+generation (section 8) when there are more than 256 distinct worlds. They satisfy
+$b_j\le b^{\ast}_j\le a^{\ast}_j\le a_j$, and applying the operation twice changes nothing. A
+quote strictly wider than $[b^{\ast}_j,a^{\ast}_j]$ gives no sure profit, but a combination of
+the other contracts offers at least the same payoff at a better price. If $V>0$ the set
+$C\cap B$ is empty; the quotes are then first widened by $V$. That is a convention: it moves
+all quotes by the same amount, unlike the Euclidean repair of point forecasts.
 
 **Limits.** The total stake counts contracts of payoff 1, not money. Fees and the size available at a
 price are not modelled. A bid above the ask of the same quote is rejected as an input error; prices of
@@ -318,12 +325,13 @@ Wolfe's algorithm in the coordinates $\sqrt{\omega_j}\,p_j$.
 Weights are not offered for the log score. The weighted optimum can lie closer to 0 or 1 than double
 precision can represent, and the certificate then fails.
 
-## 8. Column generation for many atoms
+## 8. Column generation for many events
 
-Enumeration is limited to 22 atoms. Beyond that, `find_dutch_book_cg` keeps a restricted
+Worlds are listed for up to 16 basic events by default and for at most 22. Beyond that,
+`find_dutch_book_cg` keeps a restricted
 master LP over a growing set of worlds. With master stakes $s$, the **pricing problem**
-$\min_w\,s\cdot(W_{w\cdot}-q)$ is a mixed-integer program: one binary variable per atom and
-per subformula, linked by the standard encodings
+$\min_w\,s\cdot(W_{w\cdot}-q)$ is a mixed-integer program: one binary variable per basic
+event and per subformula, linked by the standard encodings
 
 $$
 y=l\wedge r:\ y\le l,\ y\le r,\ y\ge l+r-1;\qquad
@@ -334,18 +342,30 @@ y=\neg a:\ y=1-a;\qquad
 y=(l\leftrightarrow r):\ y\le1\mp(l-r),\ y\ge l+r-1,\ y\ge1-l-r .
 $$
 
-The master value is an **upper** bound on the guaranteed profit (fewer worlds); the pricing
-value $\min_w s\cdot(W_{w\cdot}-q)$ is a rigorous **lower** bound (the master stakes are
-feasible for the full problem and the oracle minimises over all worlds). The loop stops when
-they meet, so the reported profit is certified in every world. The same oracle plugs into the
-Wolfe and Frank-Wolfe projections. Tests cross-check against enumeration on random formula
-sets up to 16 atoms.
+The master value is an **upper** bound on the guaranteed profit (fewer worlds). The master stakes are
+feasible for the full problem, so a lower bound of $\min_w s\cdot(W_{w\cdot}-q)$ over all worlds is a
+**lower** bound on it, and that is the profit reported. The loop stops when the two meet. The same
+oracle serves the Wolfe and Frank-Wolfe projections and the programs for the tightest quotes.
 
-The certified bounds assume the integer-programming solver is exact. On one real question graph the
-HiGHS version bundled with SciPy 1.18 returned a suboptimal vertex, flagged optimal, with presolve
-switched on. The oracle therefore runs with presolve off, and the instance is kept as a regression
-test (`tests/data/milp_presolve_regression.json`). The oracle can be slow for formula sets with deeply
-nested connectives.
+**What the lower bound rests on.** The solver (HiGHS) works with absolute tolerances: it accepts a
+world whose value is up to $10^{-6}$ above the smallest, and then reports that value as its own
+bound. A direction with small entries is lost in them. The oracle therefore
+
+- scales every direction $g$ to a largest entry of $10^6$ before it calls the solver;
+- evaluates the returned world with the formulas themselves, including the background knowledge;
+- takes the dual bound of the solver, less the optimality tolerance $10^{-6}$ and the dual tolerance
+  $10^{-7}$ per variable, as the lower bound. In the units of $g$ that allowance is about
+  $10^{-11}\max_j|g_j|$.
+
+The gap of the projections contains the same allowance. The bounds hold as long as the solver keeps
+its tolerances; they are not proofs in exact arithmetic. Versions before 0.2.0 did not scale, and
+reported Dutch books against coherent forecasts for Euclidean stakes (see the
+[changelog](../CHANGELOG.md)).
+
+On one real question graph the HiGHS version bundled with SciPy 1.18 returned a suboptimal vertex,
+flagged optimal, with presolve switched on. The oracle therefore runs with presolve off, and the
+instance is kept as a regression test (`tests/data/milp_presolve_regression.json`). The oracle can be
+slow for formula sets with deeply nested connectives.
 
 ## 9. Pairwise question graphs: local and global coherence
 
@@ -383,7 +403,7 @@ pair of binary questions $(A,B)$ and a resolution date, the four joint cells
 $A\wedge B,\ A\wedge\neg B,\ \neg A\wedge B,\ \neg A\wedge\neg B$, each a separate forecast.
 Together with the forecasts for $A$ and $B$ themselves (the same questions and resolution
 date) this gives the six formulas $A,\ B,\ A\wedge B,\ A\wedge\neg B,\ \neg A\wedge B,\ \neg A\wedge\neg B$
-over two atoms, four worlds.
+over two basic events, four worlds.
 
 **Tuple construction.** A tuple needs all four cells and both marginals, none imputed by the
 benchmark (imputed values are a default filled in for a failed model response). Tuples with
@@ -417,10 +437,10 @@ constant, random and naive baselines are reported separately as references.
 **Materiality.** Forecasts carry at most a few decimals; a forecast vector that is coherent
 before rounding to $d$ decimals lies within $0.5\cdot10^{-d}$ of the polytope in the sup norm,
 so almost every tuple is formally incoherent. The headline therefore also reports the share of
-tuples with guaranteed profit of at least 1%, 5% and 10% per unit of stake. These shares compare the
-solver output with the threshold directly. Tuples that lie exactly on a threshold are therefore
-counted or not depending on the last bits; the effect, at most one percentage point, is quantified
-in [forecastbench.md](forecastbench.md#incoherence).
+tuples with guaranteed profit of at least 1%, 5% and 10% per unit of stake. Because forecasts are
+round numbers, thousands of tuples lie exactly on a threshold, and the solver returns their profit with
+an error of about $10^{-17}$ in either direction. A profit counts as at least $t$ when it is at least
+$t-10^{-9}$, so that all of them are included. Shares below a value are the complement.
 
 **Uncertainty.** Pooled statistics carry 95% percentile intervals from a bootstrap over
 question pairs (1,000 resamples, seed in `results.json`), because the same pair is forecast by
@@ -434,7 +454,7 @@ writes the extremes to `results.json`; the test suite checks the same invariants
 samples and adds textbook cases (a forecaster who prices $A$ and $\neg A$ at $0.6$ each, the
 Linda conjunction fallacy, modus ponens bounds).
 
-- LP strong duality for all three stake norms: independent primal and dual LP, and a
+- LP strong duality for all three stake norms: the primal and the dual program of the package, and a
   nonlinear solver.
 - Euclidean projection: exact support enumeration of the quadratic program.
 - Projection optimality: the variational inequality over every world and the Frank-Wolfe gap.
@@ -442,14 +462,19 @@ Linda conjunction fallacy, modus ponens bounds).
   all ForecastBench tuples.
 - KL projection: first-order optimality over every world and a generic nonlinear solver.
 - Extension bounds: modus ponens and Fréchet closed forms.
-- Column generation: enumeration on up to 16 atoms, with and without background knowledge.
+- Column generation: enumeration on up to 16 basic events; with background knowledge also a separately
+  written linear program over truth tables from plain Python.
+- Generated worlds (17 to 25 basic events): independent events, which are always coherent and must not
+  be moved by a repair, and mutually exclusive outcomes, for which profit and tightest quotes have
+  closed forms.
 - Quotes: enumeration of all basic solutions of the distance program, a bisection solution for
-  mutually exclusive outcomes, and equality with the point result for bid equal to ask.
-- Tightest coherent quotes: enumeration of all basic solutions.
-- Minimal conflicts: every proper subset is audited again.
+  mutually exclusive outcomes, and for bid equal to ask the program for single forecasts.
+- Tightest quotes: enumeration of all basic solutions.
+- Minimal conflicts: every part with one forecast fewer is tested again with the separately written
+  program.
 - Weighted repair: the margin in the weighted score in every world.
 
-The extremes for the last four and for background knowledge come from
+The extremes for the last four, for background knowledge and for generated worlds come from
 `scripts/extension_experiments.py` (section `extensions` of `results.json`, with its own metadata).
 
 ## 12. What is standard and what is new here
@@ -464,7 +489,7 @@ the special case `stake_norm="l1"`.
 What this repository adds is an open, tested implementation that is general (any propositional
 formulas, background knowledge, quotes, three stake norms, Brier and log projections, extension
 bounds, called-off bets, graphs of pairwise forecasts), exact (linear-programming and duality-gap
-certificates, not heuristics), scalable beyond enumeration (column generation with a MILP oracle,
+certificates, not heuristics), scalable beyond enumeration (column generation with an integer program,
 cross-checked against enumeration), and corrective (the dominance certificate per world). The
 ForecastBench audit, the renormalisation baseline and the local-versus-global analysis of its question
 graphs are new empirical work built on it, subject to the limitations stated there. Related work on

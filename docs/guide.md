@@ -20,7 +20,7 @@
 - `dutchbook bounds FORECASTS --spec EVENTS --formula FORMULA` gives the range of coherent probabilities for one more event, for every forecast set in the file.
 - `dutchbook forecastbench` audits the ForecastBench combination questions, see [forecastbench.md](forecastbench.md).
 
-`check` and `audit` exit with status 0 when the forecasts are coherent, 1 when a Dutch book exists and 2 on bad input. `bounds` exits with 1 if any set is incoherent, since then no range exists. `--stake-norm l1|linf|l2` selects how stakes are bounded (their sum, each one, or their Euclidean length) and `--stake 100` scales them. `--method column-generation` generates worlds with an integer program instead of listing them; this is chosen automatically beyond 16 basic events. Every command has `--help` with examples.
+`check` and `audit` exit with status 0 when the forecasts are coherent, 1 when a Dutch book exists and 2 on bad input. `bounds` exits with 1 if any set is incoherent, since then no range exists. `--stake-norm l1|linf|l2` selects how stakes are bounded (their sum, each one, or their Euclidean length) and `--stake 100` scales them. `--method column-generation` generates worlds with an integer program instead of listing them; this is chosen automatically above 16 basic events. Every command has `--help` with examples.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="animations/check-dark.svg">
@@ -29,10 +29,12 @@
 
 ## Writing events
 
-An event name is one word (`rain`, `GDP_growth`). Events are combined with
+An event name is one word (`rain`, `GDP_growth`). A name that is not a formula itself is a *basic event*. Events are combined with
 
 - `&` and, `|` or, `~` not, `->` implies, `<->` if and only if (also `¬ ∧ ∨ → ↔`, `=>`, `<=>` and the words `not and or implies iff`),
 - `exactly_one(A, B, C)` and `at_most_one(A, B, C)`.
+
+Every new name is a new event, so a misspelt one can hide a conflict. The commands print a note when a name resembles another one, or is missing from the `[atoms]` table described below.
 
 Values are `0.7` or `70%`. A shell needs quotation marks around each item, because `&`, `|` and `>` have a meaning of their own there.
 
@@ -46,7 +48,9 @@ The forecasts are a table with one row per forecast, separated by comma, semicol
 - `weight`: confidence in the forecast, used by `repair`
 - `group`: name of the forecast set, if the file holds several
 
-The events file maps every id to a formula and may describe the basic events:
+Decimals need a point: a row with more values than the header has columns, as `rain,0,7` has, is an error.
+
+The events file maps every id to a formula and may describe the basic events in the table `[atoms]`. If it describes some, names missing there are pointed out:
 
 ```toml
 title = "The Linda problem"
@@ -96,7 +100,7 @@ Buying both sides costs 0.92 and returns 1, a profit of 0.040 per unit of total 
 
 Decimal odds of 2.10 return 2.10 per unit of money, so a contract that pays 1 costs 1/2.10 = 0.476. `"home = odds 2.10"` enters that price as an ask without a bid, because a bookmaker sells such contracts and does not buy them; in Python the helper is `price_from_decimal_odds`.
 
-After the verdict the tool prints the *tightest coherent quotes*: the lowest and highest price each event can have in any coherent forecast that respects all quotes. If a Dutch book exists, no such forecast exists; then every quote is first widened by the same amount on both sides, the smallest one that removes the Dutch book.
+The verdict for quotes is `NO DUTCH BOOK` when some coherent forecast fits inside all of them. That does not make every quote sensible on its own: with 0.50 to 0.90 for A and 0.60 to 0.70 for A & B, a bid of 0.50 for A is lower than it could be. The tool therefore also prints the *tightest quotes*: the lowest and highest probability each event can have in any coherent forecast that respects all quotes, here 0.60 to 0.90 for A. Outside that range the other contracts offer at least the same payoff at a better price. If a Dutch book exists, no such forecast exists; then every quote is first widened by the same amount on both sides, the smallest one that removes the Dutch book.
 
 ## Weights
 
@@ -107,18 +111,20 @@ After the verdict the tool prints the *tightest coherent quotes*: the lowest and
 - **Guaranteed profit** is what the bets win in the worst world, per unit of total stake. A stake of 1 on an event is one contract that pays 1 if the event happens.
 - **Conflict** lists forecasts that cannot all hold and of which every smaller selection can. It is minimal in that sense, not necessarily the smallest one, and a file can contain further conflicts. The search prefers forecasts with a large guaranteed profit, so that a conflict of substance is shown rather than one that only comes from rounding.
 - **Distance to coherence** is the same incoherence measured by the largest change (sup-norm), the sum of changes (ℓ1) and the Euclidean length of the change.
+- **Within rounding of the inputs** means that changes smaller than the last printed digit of the forecasts remove the conflict.
+- **Net payoff in the generated worlds** appears above 16 basic events. The table then lists only worlds that the search came across, by the events of the bets. The guaranteed profit still holds in all worlds, up to the tolerance of the integer program ([methodology, section 8](methodology.md#8-column-generation-for-many-events)).
 - **Closest coherent forecasts** minimise the squared change. The line below states the improvement of the Brier score that is certain.
 
 ## JSON output
 
 `--json` prints one JSON document and nothing else to standard output; `--json FILE` writes it to a file and keeps the normal output. For `audit` and `check` every entry of `groups` has
 
-- `coherent`, `guaranteed_profit`, `stake_norm`, `distances` (`linf`, `l1`, `l2`)
+- `coherent`, `guaranteed_profit`, `stake_norm`, `distances` (`linf`, `l1`, `l2`). For quotes `coherent` means that no Dutch book exists, not that every quote is as tight as possible
 - `forecasts` by id, and `quotes` with `bid` and `ask` if a spread was given (`null` for a missing side)
 - `conflict` with `ids` and `profit_per_unit_stake`
-- `orders` with `side`, `price` and `stake`, and `payoffs` per world
+- `orders` with `side`, `price` and `stake`, and `payoffs` per world; `all_worlds_listed` is false when these are only the generated ones
 
-`check` adds `repaired`, or `coherent_quotes` and `widening` for quotes. `repair`, `bounds` and `forecastbench` follow the same pattern.
+The document also has `notes`, the remarks on event names that are printed to standard error. `check` adds `repaired`, or for quotes `coherent_quotes` (the tightest quotes) and `widening`. `repair`, `bounds` and `forecastbench` follow the same pattern.
 
 ## Python
 
@@ -152,6 +158,6 @@ Linda: profit 0.100
 ```
 
 - `audit`, `repair`, `extension_bounds`, `find_dutch_book_cg` and the conditional functions take `given=[...]`; `audit` and `extension_bounds` take `quotes=[...]`.
-- `minimal_conflict` returns the positions of the conflicting forecasts, `coherent_quotes` the tightest quotes.
+- `minimal_conflict` returns the positions of the conflicting forecasts, `coherent_quotes` the tightest quotes, for any number of events.
 - Conditional events are written `"B given A"`; `check_conditional_coherence` and `find_conditional_dutch_book` take them.
-- Formula sets over more than 16 basic events are handled by column generation automatically (`method="auto"`).
+- Formula sets over more than 16 basic events are handled by column generation automatically (`method="auto"`). `extension_bounds` always lists the worlds and stops at 22.

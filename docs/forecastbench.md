@@ -14,22 +14,16 @@ The main experiment audits the combination questions of [ForecastBench](https://
 *Mean guaranteed profit per unit of total stake (the sup-norm distance to the coherent polytope), one row per zero-shot configuration with at least 1,000 tuples, sorted by the value as stated.*
 
 - Pooled over all tuples the mean guaranteed profit is **0.211** per unit of total stake (95% bootstrap interval over question pairs 0.209 to 0.214) as stated and **0.073** (0.072 to 0.074) after renormalising: about two thirds of it disappears once the cells are forced to sum to one.
-- Forecasts are rounded, so nearly every tuple (99.93%) is formally incoherent. Counting only material profits: 87.3% of tuples admit at least 5% per unit of stake and 77.1% at least 10%. After renormalising, 52.4% (51.8% to 53.0%) still admit at least 5% and 24.1% at least 10%.
+- Forecasts are rounded, so nearly every tuple (99.93%) is formally incoherent. Counting only material profits: 88.3% (87.7% to 88.9%) of tuples admit at least 5% per unit of stake and 78.1% at least 10%. After renormalising, 52.9% (52.4% to 53.5%) still admit at least 5% and 24.4% at least 10%.
 - Across the 53 zero-shot configurations with at least 1,000 tuples the mean profit ranges from 0.100 (GPT-5-2025-08-07, one round) to 0.504 (GPT-3.5-Turbo-0125, one round), with a median of 0.231. Configurations differ in rounds and question mix, so the ranking is descriptive and not a controlled comparison.
 - After renormalising, none of those configurations reaches zero: the mean profit lies between 0.031 and 0.146 across those 53.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="figures/arbitrage-distribution-dark.png">
-  <img alt="Share of tuples above a given guaranteed profit, as stated and after renormalising" src="figures/arbitrage-distribution-light.png" width="860">
+  <img alt="Share of tuples with at least a given guaranteed profit, as stated and after renormalising" src="figures/arbitrage-distribution-light.png" width="860">
 </picture>
 
-**Tuples exactly at a threshold.** Many tuples have a profit of exactly 1%, 5% or 10%, because forecasts are round numbers. The shares above compare the output of the linear program with the threshold directly, so rounding in the last bits decides whether such a tuple counts. They are therefore slightly too low. With every tie counted (tolerance $10^{-9}$; section `extensions.threshold_ties` of the results file):
-
-- At least 1%: 96.7% becomes 96.9% as stated, and 90.0% stays at 90.0% renormalised
-- At least 5%: 87.3% becomes 88.3% as stated (14,120 tuples lie exactly at 5%), and 52.4% becomes 52.9% renormalised
-- At least 10%: 77.1% becomes 78.1% as stated, and 24.1% becomes 24.4% renormalised
-
-Means, medians and Brier scores are not affected.
+**Tuples exactly at a threshold.** Many tuples have a profit of exactly 1%, 5% or 10%, because forecasts are round numbers: 14,120 lie exactly at 5% as stated and 8,253 after renormalising. They count as "at least 5%", with a tolerance of $10^{-9}$ for the solver. Version 0.1.0 compared the solver output with the threshold directly and missed some of them; the [changelog](../CHANGELOG.md) lists the corrected values. Means, medians and Brier scores were not affected.
 
 ## Repair
 
@@ -78,18 +72,18 @@ The files [`examples/forecastbench_tuple.csv`](../examples/forecastbench_tuple.c
 
 ## Local versus global coherence
 
-The tuples of one model configuration, round and resolution date also form a graph: questions are nodes, pairs are edges. To isolate global effects, every pair table was first replaced by the closest joint table with the model's own marginals (so each pair is coherent and pairs agree on shared marginals), and the whole graph was then audited against one joint distribution over all its questions, by column generation for components above 10 atoms.
+The tuples of one model configuration, round and resolution date also form a graph: questions are nodes, pairs are edges. To isolate global effects, every pair table was first replaced by the closest joint table with the model's own marginals (so each pair is coherent and pairs agree on shared marginals), and the whole graph was then audited against one joint distribution over all its questions, by column generation for components above 10 questions.
 
-For three zero-shot configurations (Claude-3-5-Sonnet-20240620, GPT-4o-2024-05-13, Llama-3.3-70B-Instruct-Turbo; 2,415 components with at most 30 questions, 461 larger components skipped for runtime), the **1,948 components that are trees admit no Dutch book at all**, as the theorem requires, while **37 of the 467 components with a cycle (7.9%)** do, with a guaranteed profit of up to 0.088 per unit of total stake. Local coherence therefore does not imply global coherence on real forecasts, but the effect is small next to the pairwise incoherence above.
+For three zero-shot configurations (Claude-3-5-Sonnet-20240620, GPT-4o-2024-05-13, Llama-3.3-70B-Instruct-Turbo; 2,415 components with at most 30 questions, 461 larger components skipped for runtime), the **1,948 components that are trees admit no Dutch book at all**, as the theorem requires, while **37 of the 467 components with a cycle (7.9%)** do, with a guaranteed profit of up to 0.088 per unit of total stake. The experiment was repeated for version 0.2.0 after an error in the integer-programming oracle was corrected; every number quoted here stayed the same. Local coherence therefore does not imply global coherence on real forecasts, but the effect is small next to the pairwise incoherence above.
 
 ## Limits of this experiment
 
 - **Elicitation.** The caveat above applies to every number; the renormalised baseline controls for one artefact only. A joint elicitation (all four cells in one prompt) would be needed to separate belief from protocol, and this repository does not run any model.
-- **Rounding and materiality.** The thresholds of 1%, 5% and 10% per unit of stake are conventions, not tests; 1.7% of raw and 5.5% of renormalised tuples lie below 0.005, the largest distance that rounding to two decimals can produce.
+- **Rounding and materiality.** The thresholds of 1%, 5% and 10% per unit of stake are conventions, not tests; 1.6% of raw and 5.5% of renormalised tuples lie below 0.005, the largest distance that rounding to two decimals can produce.
 - **Dependence.** The same question pair is forecast by many configurations, in several rounds and at several horizons. Intervals are bootstrapped over pairs, but pooled means weight configurations by their number of tuples, and the leaderboard compares configurations that saw different rounds.
 
 ## Reproducing and data licence
 
-`python scripts/reproduce_all.py` downloads the snapshot, solves the exact linear program and the projection for every tuple, and rewrites `docs/results.json`, the figures, the animations, the report and the screenshots. A cold run, download included, took about 10 minutes on a ten-core laptop (fewer cores take proportionally longer); results are cached under `data/cache/`. The run is deterministic given the snapshot: the results file records the snapshot's URL, ETag, size, SHA-256 and download date (2026-10-04), the last resolution date observed (2026-08-31), package versions and the seed of the bootstrap. A newer snapshot has later resolutions and will give slightly different numbers. Individual steps are in `scripts/`; `python scripts/check_readme.py` compares the numbers quoted in the documentation with the results file.
+`python scripts/reproduce_all.py` downloads the snapshot, solves the exact linear program and the projection for every tuple, and rewrites `docs/results.json`, the figures, the animations, the report and the screenshots. A cold run, download included, took about 10 minutes on a ten-core laptop (fewer cores take proportionally longer); results are cached under `data/cache/`. With `--no-download` it uses the copy in `data/raw/`. The run is deterministic given the snapshot: the results file records the snapshot's URL, ETag, size, SHA-256 and download date (2026-10-04), the last resolution date observed (2026-08-31), package versions and the seed of the bootstrap. A newer snapshot has later resolutions and will give slightly different numbers. Individual steps are in `scripts/`; `python scripts/check_readme.py` compares the numbers quoted in the documentation with the results file.
 
 ForecastBench processed forecast sets and question sets: Karger et al., [forecastbench.org](https://www.forecastbench.org/) and [github.com/forecastingresearch/forecastbench-datasets](https://github.com/forecastingresearch/forecastbench-datasets), licensed [CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0/). The data are downloaded at run time into the gitignored `data/raw/` and are not part of this repository. The numbers in `docs/results.json`, the figures, the report and the example tuple under `examples/` (the question texts are quoted from the question set) are derived from that data and are shared under the same licence with attribution to the ForecastBench authors. Questions about real events appear only as forecasting examples, not as a statement about those events.
