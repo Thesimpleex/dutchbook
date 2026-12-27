@@ -21,7 +21,7 @@ CACHE = ROOT / "data" / "cache"
 
 
 def load_results() -> dict[str, Any]:
-    return json.loads(RESULTS.read_text()) if RESULTS.exists() else {}
+    return json.loads(RESULTS.read_text(encoding="utf-8")) if RESULTS.exists() else {}
 
 
 def metadata_now() -> dict[str, Any]:
@@ -49,7 +49,7 @@ def update_results(section: str, payload: Any, own_meta: bool = False) -> None:
         data[section] = payload
         data["meta"] = metadata_now()
     RESULTS.parent.mkdir(parents=True, exist_ok=True)
-    RESULTS.write_text(json.dumps(data, indent=1, sort_keys=False) + "\n")
+    RESULTS.write_text(json.dumps(data, indent=1, sort_keys=False) + "\n", encoding="utf-8")
 
 
 def log(message: str) -> None:

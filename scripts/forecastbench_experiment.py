@@ -28,8 +28,8 @@ SEED = 20261004
 
 
 def ecdf_points(x: np.ndarray, grid: np.ndarray) -> list[float]:
-    xs = np.sort(x)
-    return [float(np.searchsorted(xs, g, side="right") / xs.size) for g in grid]
+    """Share of ``x`` below every grid value: the complement of ``bm.at_least``."""
+    return [float((~bm.at_least(x, float(g))).mean()) for g in grid]
 
 
 def included_mask(table: fb.TupleTable) -> tuple[np.ndarray, list[dict[str, object]]]:
@@ -63,9 +63,9 @@ def headline_intervals(table: fb.TupleTable, metrics: bm.TupleMetrics, mask: np.
     stats = {
         "mean_arbitrage": (metrics.linf[mask], cl),
         "mean_arbitrage_after_renorm": (metrics.linf_renorm[mask], cl),
-        "share_arbitrage_ge_5pct": ((metrics.linf[mask] >= 0.05).astype(float), cl),
+        "share_arbitrage_ge_5pct": (bm.at_least(metrics.linf[mask], 0.05).astype(float), cl),
         "share_arbitrage_ge_5pct_after_renorm": (
-            (metrics.linf_renorm[mask] >= 0.05).astype(float),
+            bm.at_least(metrics.linf_renorm[mask], 0.05).astype(float),
             cl,
         ),
     }
@@ -205,14 +205,18 @@ def write_hero(table: fb.TupleTable, metrics: bm.TupleMetrics, row: int, raw) ->
 def main() -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("--workers", type=int, default=None)
+    ap.add_argument("--no-download", action="store_true", help="use the snapshot in data/raw")
     args = ap.parse_args()
-    log("downloading / checking snapshot")
-    manifest = fb.download_snapshot(
-        RAW,
-        progress=lambda d, t: (
-            log(f"  {d / 1e6:.0f} / {t / 1e6:.0f} MB") if d % (20 << 20) < (1 << 20) else None
-        ),
-    )
+    if args.no_download:
+        manifest = fb.read_manifest(RAW)
+    else:
+        log("downloading / checking snapshot")
+        manifest = fb.download_snapshot(
+            RAW,
+            progress=lambda d, t: (
+                log(f"  {d / 1e6:.0f} / {t / 1e6:.0f} MB") if d % (20 << 20) < (1 << 20) else None
+            ),
+        )
     log("reading tuples")
     table = fb.load_tuples(RAW, CACHE, progress=None)
     digest = fb.snapshot_digest(RAW)
@@ -282,10 +286,23 @@ def main() -> None:
             "repair_path": repair_path(table, metrics, mask),
             "lp_cross_check": lp_cross_check(table, metrics, mask),
             "rounding_note": {
-                "share_arbitrage_below_0.005": float((metrics.linf[mask] < 0.005).mean()),
-                "share_arbitrage_below_0.005_after_renorm": float(
-                    (metrics.linf_renorm[mask] < 0.005).mean()
+                "share_arbitrage_below_0.005": float(
+                    (~bm.at_least(metrics.linf[mask], 0.005)).mean()
                 ),
+                "share_arbitrage_below_0.005_after_renorm": float(
+                    (~bm.at_least(metrics.linf_renorm[mask], 0.005)).mean()
+                ),
+            },
+            "thresholds": {
+                "rule": "a profit of at least t is counted when it is >= t - 1e-9",
+                "tuples_exactly_at": {
+                    f"{t:g}{suffix}": int((np.abs(x[mask] - t) < bm.TOL).sum())
+                    for suffix, x in (
+                        ("", metrics.linf),
+                        ("_after_renorm", metrics.linf_renorm),
+                    )
+                    for t in bm.MATERIAL_THRESHOLDS
+                },
             },
         },
     )

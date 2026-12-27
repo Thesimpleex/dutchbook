@@ -211,6 +211,16 @@ def cluster_bootstrap(
     return float(num.sum() / den.sum()), float(lo), float(hi)
 
 
+def at_least(profit: np.ndarray, threshold: float) -> np.ndarray:
+    """``profit ≥ threshold`` up to the precision of the solver (``TOL``).
+
+    Forecasts are round numbers, so many profits equal a threshold such as 5% exactly. The
+    solver returns them with an error of about 1e-17 in either direction; a direct comparison
+    would count some of them and miss others.
+    """
+    return np.asarray(profit >= threshold - TOL)
+
+
 def _pct(t: float) -> str:
     return f"{round(t * 100)}pct"
 
@@ -255,8 +265,8 @@ def summarise(table: TupleTable, metrics: TupleMetrics, mask: np.ndarray) -> dic
         "mean_l2_distance_after_renorm": float(metrics.l2_renorm[mask].mean()),
     }
     for t in MATERIAL_THRESHOLDS:
-        out[f"share_arbitrage_ge_{_pct(t)}"] = float((linf >= t).mean())
-        out[f"share_arbitrage_ge_{_pct(t)}_after_renorm"] = float((linf_r >= t).mean())
+        out[f"share_arbitrage_ge_{_pct(t)}"] = float(at_least(linf, t).mean())
+        out[f"share_arbitrage_ge_{_pct(t)}_after_renorm"] = float(at_least(linf_r, t).mean())
     slack = metrics.margin_min[mask] + metrics.gap[mask] + TOL
     out["dominance_violations"] = int((slack < 0).sum())
     out["min_dominance_margin"] = float(metrics.margin_min[mask].min())

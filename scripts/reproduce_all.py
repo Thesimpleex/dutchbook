@@ -37,6 +37,9 @@ STEPS = (
 def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     ap.add_argument("--workers", type=int, help="processes for the LP stages (default: all cores)")
+    ap.add_argument(
+        "--no-download", action="store_true", help="use the snapshot already in data/raw"
+    )
     ap.add_argument("--skip", nargs="*", default=[], choices=[s[0] for s in STEPS])
     args = ap.parse_args()
     for name, script, parallel in STEPS:
@@ -45,6 +48,8 @@ def main() -> None:
         cmd = [sys.executable, str(SCRIPTS / script)]
         if parallel and args.workers:
             cmd += ["--workers", str(args.workers)]
+        if name == "forecastbench" and args.no_download:
+            cmd.append("--no-download")
         start = time.time()
         print(f"[{name}] {script}", flush=True)
         subprocess.run(cmd, check=True, cwd=SCRIPTS)

@@ -124,3 +124,15 @@ def test_cluster_bootstrap_interval_covers_the_mean(rng):
     m2, lo2, hi2 = bm.cluster_bootstrap(values, clusters, reps=200, seed=2, weights=w)
     assert m2 == pytest.approx((values * w).sum() / w.sum())
     assert lo2 < m2 < hi2
+
+
+def test_a_profit_exactly_at_a_threshold_counts_as_at_least_that():
+    """Coherent cells with P(A) stated 0.15 too high: the profit is 0.15 / 3 = 5% exactly."""
+    p = np.arange(20, 81) / 100
+    half = np.full(p.size, 0.5)
+    q = np.column_stack([np.round(p + 0.15, 2), half, p / 2, p / 2, (1 - p) / 2, (1 - p) / 2])
+    linf = bm.solve_unique(q, workers=1)[:, 0]
+    np.testing.assert_allclose(linf, 0.05, atol=1e-15)
+    assert 0 < (linf >= 0.05).sum() < p.size  # a direct comparison depends on the last bit
+    assert bm.at_least(linf, 0.05).all()
+    assert not bm.at_least(linf, 0.05 + 1e-8).any()
