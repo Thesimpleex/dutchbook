@@ -5,6 +5,7 @@ from __future__ import annotations
 import os
 import sys
 from collections.abc import Sequence
+from typing import Any
 
 import numpy as np
 from rich import box
@@ -41,6 +42,12 @@ class _Console(Console):
         """
         self.quiet = True
         os.dup2(os.open(os.devnull, os.O_WRONLY), sys.stdout.fileno())
+
+    def print(self, *objects: Any, **kwargs: Any) -> None:
+        try:
+            super().print(*objects, **kwargs)
+        except BrokenPipeError:  # rich before 13.8 has no hook for this
+            self.on_broken_pipe()
 
 
 def make_console(width: int | None = None, quiet: bool = False) -> Console:
