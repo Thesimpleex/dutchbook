@@ -12,6 +12,7 @@ from matplotlib.patches import Circle
 from matplotlib.ticker import FuncFormatter, MultipleLocator
 
 from dutchbook import audit
+from dutchbook.forecastbench import snapshot_date
 from dutchbook.viz import exhibit, save_figure
 
 SOURCE = (
@@ -22,7 +23,7 @@ PERCENT = FuncFormatter(lambda v, _: f"{100 * v:.0f}%")
 
 
 def source(res: dict[str, Any]) -> str:
-    return SOURCE.format(date=res["forecastbench"]["snapshot"]["downloaded"])
+    return SOURCE.format(date=snapshot_date(res["forecastbench"]["snapshot"]))
 
 
 def adjust(fig: plt.Figure, *, left: float, bottom: float | None = None) -> None:

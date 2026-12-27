@@ -7,13 +7,49 @@ missing from the page that quotes it, which happens when the results change and 
 from __future__ import annotations
 
 import sys
+from collections.abc import Callable
+from typing import Any
 
 import numpy as np
 from _common import ROOT, load_results
 
+from dutchbook.forecastbench import snapshot_date
+
 
 def pct(x: float, d: int = 1) -> str:
     return f"{100 * x:.{d}f}%"
+
+
+def comparison(section: dict[str, Any]) -> dict[str, str]:
+    """The numbers of the published and of another snapshot, as the page quotes them."""
+    everything, one, two = (
+        section["headline"][k] for k in ("published", "published_shared_configurations", "other")
+    )
+    shared, configurations = section["tuples_of_shared_configurations"], section["configurations"]
+    assert configurations["only_other"] == shared["only_other"] == 0
+    assert shared["with_different_forecasts"] == 0
+
+    def both(key: str, form: Callable[[float], str]) -> str:
+        return f"{form(one[key])} and {form(two[key])}"
+
+    out = {
+        "sizes of the other archive": f"{section['other_snapshot']['size']:,} bytes",
+        "missing configurations": f"{configurations['only_published']} of the "
+        f"{everything['n_models']} configurations",
+        "shared configurations": f"other {one['n_models']} configurations are in both",
+        "tuples of both archives": both("n_tuples", "{:,}".format),
+        "resolved of both archives": both("n_resolved", "{:,}".format),
+        "missing tuples": f"{shared['only_published']:,} tuples are missing",
+        "changed outcomes": f"{shared['with_different_outcomes']:,} have another outcome",
+    }
+    for key in ("share_arbitrage_ge_5pct", "share_arbitrage_ge_10pct"):
+        out[key] = both(key, pct)
+        out[f"{key} renormalised"] = both(f"{key}_after_renorm", pct)
+    for key in ("mean_arbitrage", "mean_arbitrage_after_renorm"):
+        out[f"{key} of both archives"] = both(key, "{:.3f}".format)
+    for key in ("brier_raw", "brier_projected"):
+        out[f"{key} of both archives"] = both(key, "{:.4f}".format)
+    return out
 
 
 def main() -> int:
@@ -78,6 +114,7 @@ def main() -> int:
             fb["rounding_note"]["share_arbitrage_below_0.005_after_renorm"]
         ),
         "download date": fb["snapshot"]["downloaded"],
+        "snapshot date": f"snapshot of {snapshot_date(fb['snapshot'])}",
         "last resolution": fb["data_vintage"]["last_resolution_date_observed"],
         "hero sum": f"{fb['hero_tuple']['sum_joint_cells']:.2f}",
         "violations": f"{o['n_tuples']:,} tuples and each of its four",
@@ -101,6 +138,7 @@ def main() -> int:
             f"{max(c['with_cycles']['max_global_profit'] for c in pw):.3f}",
         }
     )
+    expected.update(comparison(res["snapshot_comparison"]))
     ext = res["extensions"]
     ties = fb["thresholds"]["tuples_exactly_at"]
     expected["ties"] = (
@@ -117,6 +155,7 @@ def main() -> int:
     ]
     assert ext["weights"]["max_abs_difference_weights_of_one_vs_none"] == 0.0
     worse = ext["weights"]["instances_where_the_unweighted_score_rises_in_some_world"]
+    shared = res["snapshot_comparison"]["headline"]["other"]["n_models"]
     readme = {
         "tuples": expected["tuples"],
         "configurations": expected["configurations"],
@@ -142,8 +181,11 @@ def main() -> int:
                 "renormalisation worsens",
                 "violations",
                 "download date",
+                "snapshot date",
+                "missing configurations",
             )
         },
+        "shared configurations": f"The {shared} configurations in both archives",
         "duality": f"{val['random_instances']:,} instances: largest difference "
         f"{max(val['max_abs_duality_error'].values()):.1e}",
         "projection": f"{val['projection_instances_vs_brute_force']:,} instances against exact "

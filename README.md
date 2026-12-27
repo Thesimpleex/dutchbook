@@ -54,7 +54,7 @@ The output is shortened: the full one also lists the payoff of the bets in every
 - **Work with files:** `dutchbook init` writes a starter CSV and TOML; then `dutchbook audit forecasts.csv --spec events.toml`
 - **Repair forecasts,** trusting some more than others (`weight` column): `dutchbook repair forecasts.csv --spec events.toml --out repaired.csv`
 - **Bound a further event:** `dutchbook bounds repaired.csv --spec events.toml --formula "rain | wind"`; the forecasts have to be coherent, hence the repaired file
-- **Audit language-model forecasts:** `dutchbook forecastbench --round 2024-07-21` (downloads 133 MB on first use)
+- **Audit language-model forecasts:** `dutchbook forecastbench --round 2024-07-21` (downloads the data on first use)
 - **Process the result elsewhere:** `--json` prints machine-readable output; `audit` and `check` exit with 0 (no Dutch book), 1 (Dutch book found) or 2 (bad input)
 
 From Python:
@@ -142,10 +142,12 @@ The others use references that share no code with the package: closed forms, enu
 git clone https://github.com/Thesimpleex/dutchbook && cd dutchbook
 pip install -e ".[dev,docs]"
 pytest                             # no network needed
-python scripts/reproduce_all.py    # downloads 133 MB; rewrites results, figures and report
+python scripts/reproduce_all.py    # needs the ForecastBench snapshot of 2026-10-03, see below
 ```
 
-A newer ForecastBench snapshot contains later resolutions and gives slightly different numbers. The results file records checksum and date (2026-10-04) of the one used here. Changes between versions are listed in [CHANGELOG.md](CHANGELOG.md).
+The published numbers rest on the ForecastBench snapshot of 2026-10-03 (downloaded 2026-10-04, checksum in `docs/results.json`). **The public archive as of 2026-12-26 cannot reproduce them:** it no longer contains the prompt variants "zero shot" and "scratchpad", 103 of the 268 configurations. With any snapshot other than the published one the script stops before it writes a file; `--skip forecastbench pairwise screenshots` runs the steps that need no ForecastBench data. The 165 configurations in both archives give nearly the same shares in both, see [what the current download reproduces](docs/forecastbench.md#what-the-current-download-reproduces).
+
+Changes between versions are listed in [CHANGELOG.md](CHANGELOG.md).
 
 **Licence.** Code: MIT. The ForecastBench data are licensed [CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0/) and are not part of this repository; the results, figures and the example derived from them are shared under the same licence, with attribution to the ForecastBench authors.
 

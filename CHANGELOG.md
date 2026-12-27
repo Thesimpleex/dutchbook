@@ -63,7 +63,11 @@ question-graph experiment.
   conflict is within the rounding of the inputs.
 - The section `extensions` of `docs/results.json` with the validation of the new features, and
   `thresholds` in the ForecastBench section with the number of tuples exactly at 1%, 5% and 10%.
-- `--no-download` for `scripts/reproduce_all.py`.
+- `--update` for `dutchbook forecastbench` and the scripts that read ForecastBench data: fetches the
+  archive offered online and keeps the earlier file under a name with its date.
+- `--no-download` and `--replace-published` for `scripts/reproduce_all.py`, and
+  `scripts/compare_snapshots.py`, which writes the section `snapshot_comparison` of
+  `docs/results.json`.
 - Type checking with mypy, in the `dev` extra and in continuous integration, a test of the installed
   wheel outside the repository, the comparison of the documentation with the results file, and a run on
   Windows.
@@ -81,8 +85,18 @@ question-graph experiment.
 - `repair` reports "IMPROVED" instead of "DOMINATED" when the repaired forecasts score better, and the
   terms "basic event" and "integer program" replace "atom" and "MILP" in all output.
 - `--stake` has to be positive and `--width` at least 40.
-- `forecastbench` says what it downloads and from where before it starts, and without a connection it
-  names the option that uses the copy on disk.
+- The ForecastBench archive offered for download has changed. The published numbers rest on the
+  snapshot of 2026-10-03. The public archive as of 2026-12-26 no longer contains the prompt variants
+  "zero shot" and "scratchpad", so numbers that include them cannot be reproduced from it.
+  `docs/forecastbench.md` compares the 165 configurations that both archives have. No published
+  number changes.
+- `forecastbench` lists "zero shot with freeze values" and says so if the snapshot has no "zero shot"
+  forecasts. A `--variant` that the snapshot lacks, or a `--min-tuples` that no configuration reaches,
+  is an error instead of an empty table.
+- `forecastbench` states the source and the size of a download before it starts. Its header shows the
+  date of the snapshot instead of the date of the download, as do the figures.
+- `scripts/reproduce_all.py` and the scripts that read ForecastBench data stop before they write a file
+  if the snapshot is not the one behind `docs/results.json`.
 - Figures, HTML report and terminal pictures use one style. The chart of incoherence by model shows
   bars from zero instead of connected dots.
 - Audits of many forecast sets solve their linear programs in stacks. For 2,000 sets of 6 forecasts
@@ -91,6 +105,8 @@ question-graph experiment.
 
 ### Fixed
 
+- `forecastbench`, `scripts/reproduce_all.py` and `download_snapshot` replaced the archive in
+  `data/raw` as soon as the server offered another one. A local archive is now used as it is.
 - A row such as `rain,0,7` in a comma-separated file, a decimal comma, was read as the forecast 0
   without a message, and the audit could report "coherent". A row with more cells than the header is
   now an error that names the line, and so is a column name that appears twice.

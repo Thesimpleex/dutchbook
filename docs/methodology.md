@@ -400,8 +400,11 @@ component distances.
 
 **Data.** The processed forecast sets of ForecastBench (Karger et al. 2025), CC BY-SA 4.0,
 downloaded at run time into `data/raw/` and pinned in `docs/results.json` by URL, ETag, size,
-SHA-256 and download date. Rounds up to 2025-08-31 contain *combination questions*: for a
-pair of binary questions $`(A,B)`$ and a resolution date, the four joint cells
+SHA-256 and download date. The results rest on the snapshot of 2026-10-03; the public
+archive as of 2026-12-26 has other contents, see
+[what the current download reproduces](forecastbench.md#what-the-current-download-reproduces).
+Rounds up to 2025-08-31 contain *combination questions*: for a pair of binary questions
+$`(A,B)`$ and a resolution date, the four joint cells
 $`A\wedge B,\ A\wedge\neg B,\ \neg A\wedge B,\ \neg A\wedge\neg B`$, each a separate forecast.
 Together with the forecasts for $`A`$ and $`B`$ themselves (the same questions and resolution
 date) this gives the six formulas $`A,\ B,\ A\wedge B,\ A\wedge\neg B,\ \neg A\wedge B,\ \neg A\wedge\neg B`$
@@ -415,7 +418,8 @@ world is then the cell resolved to $`1`$, and the marginals' resolutions are con
 for every resolved tuple.
 
 **Model configurations.** The unit is a *configuration*: model plus prompt variant (zero shot,
-scratchpad, with news, with freeze values, and so on), as named by the benchmark. One
+scratchpad, with news, with freeze values, and so on), as named by the benchmark. With freeze
+values the prompt states the market or data value on the day the question set was fixed. One
 configuration, `claude-3-5-haiku-20241022`, has joint cells equal to the products of the
 marginals in every tuple (derived under independence rather than elicited) and is excluded
 from model summaries because its coherence holds by construction. The benchmark's own
