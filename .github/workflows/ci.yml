@@ -30,5 +30,15 @@ jobs:
         run: |
           ruff check .
           ruff format --check .
+      - name: Types
+        run: mypy src
       - name: Test
         run: pytest
+      - name: Installed wheel works outside the repository
+        run: |
+          python -m pip wheel --no-deps -w dist .
+          python -m venv /tmp/user && /tmp/user/bin/pip install dist/*.whl
+          cd "$(mktemp -d)"
+          /tmp/user/bin/dutchbook
+          /tmp/user/bin/dutchbook demo
+          /tmp/user/bin/dutchbook demo market
