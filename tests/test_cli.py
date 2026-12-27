@@ -363,6 +363,35 @@ def test_forecastbench_command_on_a_local_snapshot(snapshot_tar, tmp_path, capsy
     assert "--no-download" in err
 
 
+def test_forecastbench_says_what_it_downloads(snapshot_tar, tmp_path, capsys, monkeypatch):
+    from urllib.error import URLError
+
+    from dutchbook import forecastbench as fb
+
+    def offline(raw, progress):
+        raise URLError("offline")
+
+    def newer(raw, progress):
+        progress(1, 140_000_000)
+        progress(140_000_000, 140_000_000)
+        return {"sha256": "0" * 64}
+
+    monkeypatch.setattr(fb, "download_snapshot", offline)
+    code, out, err = run(capsys, "forecastbench", "--raw-dir", tmp_path / "new")
+    assert (code, out.strip()) == (2, "")
+    first, second = err.splitlines()
+    assert "downloading the ForecastBench forecasts, about 133 MB, from" in first
+    assert "dutchbook: error: no connection to" in second
+    assert "--no-download" not in second
+    argv = ("forecastbench", "--raw-dir", snapshot_tar.parent, "--cache-dir", tmp_path / "c")
+    err = run(capsys, *argv)[2]
+    assert "add --no-download to use the copy in" in err
+    monkeypatch.setattr(fb, "download_snapshot", newer)
+    code, _, err = run(capsys, *argv, "--workers", 1, "--min-tuples", 1)
+    assert code == 0
+    assert err.count("downloading a newer ForecastBench snapshot, 140 MB") == 1
+
+
 def test_example_files_are_valid():
     root = Path(__file__).resolve().parent.parent / "examples"
     spec = load_spec(root / "linda.toml")

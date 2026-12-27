@@ -26,18 +26,32 @@ def _one_edit(a: str, b: str) -> bool:
     return len(a) + 1 == len(b) and a[k:] == b[k + 1 :]
 
 
+def _parts_differ(a: list[str], b: list[str]) -> bool:
+    """The parts of two names differ in single letters only, or one name has further parts."""
+    if len(a) == len(b):
+        return all(len(x) == len(y) == 1 for x, y in zip(a, b, strict=True) if x != y)
+    short, long = sorted((a, b), key=len)
+    rest = list(long)
+    for part in short:
+        if part not in rest:
+            return False
+        rest.remove(part)
+    return all(rest)
+
+
 def looks_like_a_typo(name: str, other: str) -> bool:
     """True when two names probably mean the same thing and one of them is misspelt.
 
-    Numbered or lettered names (``team_1`` and ``team_2``, ``planA`` and ``planB``) are taken
-    as different on purpose, and so are names of up to three letters.
+    Upper and lower case alone never tells names apart on purpose. Numbered or lettered names
+    (``team_1`` and ``team_2``, ``planA`` and ``planB``, ``a_wins`` and ``b_wins``) do, as does a
+    further part (``growth`` and ``growth_eu``), and so do names of up to three letters.
     """
     a, b = name.lower(), other.lower()
     if a == b:
-        return len(a) > 1 and name != other
+        return name != other
     if max(len(a), len(b)) < 4 or (len(a) == len(b) and a[:-1] == b[:-1]):
         return False
-    if re.sub(r"\d+", "#", a) == re.sub(r"\d+", "#", b):
+    if re.sub(r"\d+", "", a) == re.sub(r"\d+", "", b) or _parts_differ(a.split("_"), b.split("_")):
         return False
     return _one_edit(a, b) or difflib.SequenceMatcher(None, a, b).ratio() >= 0.88
 

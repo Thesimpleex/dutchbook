@@ -14,6 +14,7 @@ from dutchbook.cli import main
 from dutchbook.commands import DEMOS
 from dutchbook.inline import join_tokens, parse_given, parse_item, parse_items
 from dutchbook.logic import parse
+from dutchbook.render import make_console
 from dutchbook.spec import load_spec, parse_probability, parse_quote, read_forecasts
 from dutchbook.suggest import looks_like_a_typo, read_text
 
@@ -165,6 +166,7 @@ def test_check_with_quotes(capsys):
     assert code == 1
     assert "buy at the ask, sell at the bid" in out
     assert "widening every quote by 0.0400" in out
+    assert "the smallest uniform change that removes the Dutch book" in out.splitlines()[-1]
     code, out, _ = run(capsys, "check", "A = 0.5..0.6", "B = ..0.3", "A | B = 0.1..", "--json")
     assert code == 0
     group = json.loads(out)["groups"][0]
@@ -325,9 +327,10 @@ def test_quotes_and_weights_in_a_table(tmp_path, spec_path):
         ("id,forecast,wieght\na,0.5,2\n", "unknown column 'wieght'; did you mean 'weight'"),
         ("id,bid,ask\na,0.6,0.5\n", "above the ask"),
         # a decimal comma adds a column; the forecast would otherwise be read as 0
-        ("id,forecast\na,0,7\n", ":2: the value '7' is beyond the last named column; write dec"),
-        ("id,forecast,\na,0,7\n", ":2: the value '7' is beyond the last named column"),
-        ("id;forecast\na;0.7;x\n", ":2: the value 'x' is beyond.*check the separators"),
+        ("id,forecast\na,0,7\n", ":2: 3 cells, but the header has 2; write decimals with a point"),
+        ("id,forecast,weight\na,0,7,\n", ":2: 4 cells, but the header has 3; write decimals"),
+        ("id,forecast,\na,0,7\n", ":2: the value '7' has no column name; write decimals"),
+        ("id;forecast\na;0.7;x\n", ":2: 3 cells, but the header has 2; check the separators"),
         ("id,forecast,forecast\na,0.5,0.6\n", "'forecast' appears more than once"),
         ("id,forcast\na,0.5\n", "unknown column 'forcast'; did you mean 'forecast'"),
         ("name,value\na,0.5\n", "needs the columns id and forecast .*; found name, value"),
@@ -552,9 +555,9 @@ def test_files_are_written_when_the_reader_closes_the_pipe(tmp_path):
     assert b"Traceback" not in err
 
 
-def test_empty_surplus_cells_are_ignored(tmp_path, spec_path):
+def test_unnamed_empty_columns_and_empty_rows_are_ignored(tmp_path, spec_path):
     (s,) = read_forecasts(
-        write(tmp_path, "id,forecast,,\na,0.5,,\nb,0.4,,,\n"), load_spec(spec_path)
+        write(tmp_path, "id,forecast,,\na,0.5,,\nb,0.4\n,,,,,\n"), load_spec(spec_path)
     )
     assert s.values.tolist() == [0.5, 0.4]
 
@@ -583,8 +586,14 @@ def test_malformed_atoms_are_an_error_message(tmp_path, table):
         ("team_10", "team_9", False),
         ("planA", "planB", False),
         ("yes", "yet", False),
-        ("A", "a", False),
+        ("A", "a", True),
         ("likely", "unlikely", False),
+        ("A_wins", "B_wins", False),
+        ("player_a_wins", "player_b_wins", False),
+        ("alpha", "alpha2", False),
+        ("strong_growth", "strong_growth_eu", False),
+        ("wind", "wind_", True),
+        ("win", "wind", True),
         ("june_cut", "july_cut", False),
     ],
 )
@@ -598,9 +607,28 @@ def test_a_misspelt_event_is_pointed_out(tmp_path, capsys):
     assert code == 0  # three different events: nothing conflicts
     assert "'wnd' and 'wind' are treated as different events" in err
     assert json.loads(out)["notes"] == [err.strip().removeprefix("dutchbook: note: ")]
+    # a difference in case only, also for single letters
+    err = run(capsys, "check", "A = 0.7", "B = 0.4", "A & b = 0.55")[2]
+    assert "'b' and 'B' are treated as different events" in err
+    err = run(capsys, "check", "a & b = 0.4", "A | B = 0.5", "a = 0.3", "a | b = 0.8")[2]
+    assert err.count("note: 'A' and 'a' are") == err.count("note: 'B' and 'b' are") == 1
     # used more than once, or an ordinary set of names: no note
     assert run(capsys, "check", "wind = .4", "wing = .3", "wind | wing = .5", "wing = .3")[2] == ""
     assert run(capsys, "check", "team_1 = .4", "team_2 = .3", "north = .1", "south = .2")[2] == ""
+
+
+@pytest.mark.parametrize(
+    "names", ["win wind", "rain train", "war warm", "rate_cut rate_cuts", "Mo mo", "even event"]
+)
+def test_events_with_forecasts_of_their_own_are_different(names, tmp_path, capsys):
+    a, b = names.split()
+    assert run(capsys, "check", f"{a} = 0.5", f"{b} = 0.4", f"{a} & {b} = 0.2")[2] == ""
+    assert "different events" in run(capsys, "check", f"{a} = 0.5", f"{a} & {b} = 0.2")[2]
+    # with an [atoms] table the missing entry is named, without a guess
+    text = f'[atoms]\n{a} = "x"\n[formulas]\np = "{a}"\nq = "{b}"\n'
+    spec = write(tmp_path, text, "s.toml")
+    err = run(capsys, "audit", write(tmp_path, "id,forecast\np,0.5\n"), "--spec", spec)[2]
+    assert f"event '{b}' is not listed in [atoms]; check the spelling" in err
 
 
 def test_events_missing_from_the_atoms_table_are_pointed_out(tmp_path, capsys):
@@ -732,6 +760,12 @@ def test_generated_worlds_show_only_the_events_of_the_bets(capsys):
     table = out.split("Net payoff in the generated worlds")[1].split("certified")[0]
     assert "x0 ∧" in table
     assert "x2" not in table
+
+
+def test_redirected_output_does_not_depend_on_the_system(monkeypatch):
+    """On Windows rich takes a file or a pipe for an old console, with one column less."""
+    monkeypatch.setattr("rich.console.detect_legacy_windows", lambda: True)
+    assert not make_console().legacy_windows
 
 
 @pytest.mark.parametrize("as_json", [False, True])

@@ -52,8 +52,15 @@ class _Console(Console):
 
 
 def make_console(width: int | None = None, quiet: bool = False) -> Console:
-    """Console that prints text as it is: ``[x]`` and ``:x:`` in names are not markup."""
-    return _Console(highlight=False, width=width, quiet=quiet, markup=False, emoji=False)
+    """Console that prints text as it is: ``[x]`` and ``:x:`` in names are not markup.
+
+    Output that goes to a file or a pipe is the same on Windows as elsewhere; rich would take it
+    for an old Windows console there, which has one column less.
+    """
+    legacy = None if sys.stdout.isatty() else False
+    return _Console(
+        highlight=False, width=width, quiet=quiet, markup=False, emoji=False, legacy_windows=legacy
+    )
 
 
 def simple_table() -> Table:
@@ -440,8 +447,8 @@ def render_quotes(console: Console, labels: Sequence[str], tight: CoherentQuotes
     console.print(quotes_table(labels, tight.quoted, tight))
     if tight.widening > 0:
         note = (
-            f"after widening every quote by {fixed(tight.widening, 4)} on both sides, the smallest "
-            "uniform change\nthat removes the Dutch book"
+            f"after widening every quote by {fixed(tight.widening, 4)} on both sides,\n"
+            "the smallest uniform change that removes the Dutch book"
         )
     else:
         note = (

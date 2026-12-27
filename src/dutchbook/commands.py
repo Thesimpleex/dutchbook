@@ -14,6 +14,8 @@ from dataclasses import dataclass, replace
 from importlib import resources
 from pathlib import Path
 from typing import Any, Literal
+from urllib.error import URLError
+from urllib.parse import urlsplit
 
 import numpy as np
 from rich.console import Console
@@ -27,6 +29,7 @@ from dutchbook.conflict import Conflict, conflicts, minimal_conflict
 from dutchbook.extension import ExtensionBounds, extension_bounds
 from dutchbook.inline import parse_given, parse_items
 from dutchbook.logic import (
+    Atom,
     Formula,
     WorldSpace,
     as_formula,
@@ -152,11 +155,19 @@ def _job(spec: Spec, sets: list[ForecastSet], source: str, args: argparse.Namesp
 
 
 def _name_notes(spec: Spec) -> list[str]:
-    """Events that may be misspelt: a new name is a new event, which can hide a conflict."""
+    """Events that may be misspelt: a new name is a new event, which can hide a conflict.
+
+    Two events that both have a forecast of their own are different on purpose.
+    """
     forecast = collect_atoms(spec.formulas)
+    own = {f.name for f in spec.formulas if isinstance(f, Atom)}
     names = collect_atoms([*spec.formulas, *spec.given])
     uses = Counter(a for f in (*spec.formulas, *spec.given) for a in f.atoms())
     notes, unlisted = [], []
+
+    def similar(name: str, other: str) -> bool:
+        return not {name, other} <= own and looks_like_a_typo(name, other)
+
     for k, name in enumerate(names):
         if name in spec.atoms:
             continue
@@ -166,17 +177,19 @@ def _name_notes(spec: Spec) -> list[str]:
             notes.append(
                 f"event '{name}' occurs in the background knowledge but in no forecast{hint}"
             )
-        elif hit := next((a for a in spec.atoms if looks_like_a_typo(name, a)), None):
+        elif hit := next((a for a in spec.atoms if similar(name, a)), None):
             notes.append(f"event '{name}' is not listed in [atoms]; did you mean '{hit}'?")
         elif spec.atoms:
             unlisted.append(f"'{name}'")
-        elif uses[name] == 1:
-            similar = (
+        else:  # the rarer spelling is the suspect one; of two equally rare ones, the later
+            rank = (-uses[name], k)
+            earlier = (a for i, a in enumerate(names) if (-uses[a], i) < rank)
+            suspects = (
                 a
-                for i, a in enumerate(names)
-                if (uses[a] > 1 or i < k) and looks_like_a_typo(name, a)
+                for a in earlier
+                if similar(name, a) and (uses[name] == 1 or a.lower() == name.lower())
             )
-            if hit := next(similar, None):
+            if hit := next(suspects, None):
                 notes.append(
                     f"'{name}' and '{hit}' are treated as different events; if they are the same, "
                     "correct the spelling"
@@ -869,6 +882,7 @@ def _status(console: Console, message: str) -> AbstractContextManager[Any]:
 
 
 def _download(raw: Path, console: Console) -> dict[str, Any]:
+    """Fetch the snapshot if there is none or a newer one, and say so before it starts."""
     from rich.progress import (
         BarColumn,
         DownloadColumn,
@@ -879,6 +893,19 @@ def _download(raw: Path, console: Console) -> dict[str, Any]:
 
     from dutchbook import forecastbench
 
+    known = (raw / forecastbench.SNAPSHOT_NAME).exists()
+    host = urlsplit(forecastbench.SNAPSHOT_URL).netloc
+    if not known:
+        _announce(f"downloading the ForecastBench forecasts, about 133 MB, from {host} to {raw}")
+    started = False
+
+    def progress(done: int, total: int) -> None:
+        nonlocal started
+        if known and not started:
+            _announce(f"downloading a newer ForecastBench snapshot, {total / 1e6:.0f} MB, to {raw}")
+        started = True
+        bar.update(task, completed=done, total=total)
+
     with Progress(
         TextColumn("downloading ForecastBench snapshot"),
         BarColumn(),
@@ -888,9 +915,15 @@ def _download(raw: Path, console: Console) -> dict[str, Any]:
         transient=True,
     ) as bar:
         task = bar.add_task("dl", total=None)
-        return forecastbench.download_snapshot(
-            raw, progress=lambda done, total: bar.update(task, completed=done, total=total)
-        )
+        try:
+            return forecastbench.download_snapshot(raw, progress=progress)
+        except URLError as exc:
+            hint = f"; add --no-download to use the copy in {raw}" if known else ""
+            raise OSError(f"no connection to {host} ({exc.reason}){hint}") from exc
+
+
+def _announce(message: str) -> None:
+    print(f"dutchbook: {message}", file=sys.stderr, flush=True)
 
 
 def cmd_forecastbench(args: argparse.Namespace, console: Console) -> int:

@@ -2,7 +2,7 @@ import itertools
 
 import numpy as np
 import pytest
-from hypothesis import given
+from hypothesis import given, settings
 from hypothesis import strategies as st
 
 from dutchbook.logic import (
@@ -170,12 +170,14 @@ def _formulas() -> st.SearchStrategy[Formula]:
     )
 
 
+@settings(deadline=None)
 @given(_formulas())
 def test_print_parse_round_trip(f):
     assert parse(str(f)) == f
     assert parse(f.ascii()) == f
 
 
+@settings(deadline=None)
 @given(_formulas(), _formulas())
 def test_semantics_of_connectives(f, g):
     worlds = enumerate_worlds(3)

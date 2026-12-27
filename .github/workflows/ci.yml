@@ -61,6 +61,6 @@ jobs:
       - name: Redirected output
         shell: cmd
         run: |
-          dutchbook demo > demo.txt
-          dutchbook demo market > market.txt
+          dutchbook demo > demo.txt || exit /b 1
+          dutchbook demo market > market.txt || exit /b 1
           type demo.txt

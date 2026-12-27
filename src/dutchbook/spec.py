@@ -197,7 +197,7 @@ def parse_quote(text: str) -> tuple[float, float]:
 def _table(path: str | Path) -> tuple[list[str], Iterator[tuple[int, dict[str, str]]]]:
     """Normalised header and the non-empty rows with their line numbers.
 
-    Commas, semicolons and tabs separate columns. A row with a value beyond the header is an
+    Commas, semicolons and tabs separate columns. A row with more cells than the header is an
     error: a decimal comma in a comma-separated file (``rain,0,7``) would otherwise read as 0.
     """
     text = read_text(path)
@@ -209,25 +209,26 @@ def _table(path: str | Path) -> tuple[list[str], Iterator[tuple[int, dict[str, s
         if name and header.count(name) > 1:
             raise ValueError(f"{path}: the column {name!r} appears more than once")
 
+    fix = (
+        "write decimals with a point (0.7) or separate the columns with semicolons"
+        if delimiter == ","
+        else "check the separators"
+    )
+
     def rows() -> Iterator[tuple[int, dict[str, str]]]:
         for cells in reader:
-            row: dict[str, str] = {}
-            for k, cell in enumerate(cells):
-                value = cell.strip()
-                if value and (k >= len(header) or not header[k]):
-                    fix = (
-                        "write decimals with a point (0.7) or separate the columns with semicolons"
-                        if delimiter == ","
-                        else "check the separators"
-                    )
-                    raise ValueError(
-                        f"{path}:{reader.line_num}: the value {value!r} is beyond the last named "
-                        f"column; {fix}"
-                    )
-                if k < len(header):
-                    row[header[k]] = value
-            if any(row.values()):
-                yield reader.line_num, row
+            values = [cell.strip() for cell in cells]
+            if not any(values):
+                continue
+            where = f"{path}:{reader.line_num}"
+            if len(values) > len(header):
+                raise ValueError(
+                    f"{where}: {len(values)} cells, but the header has {len(header)}; {fix}"
+                )
+            for name, value in zip(header, values, strict=False):
+                if value and not name:
+                    raise ValueError(f"{where}: the value {value!r} has no column name; {fix}")
+            yield reader.line_num, dict(zip(header, values, strict=False))
 
     return header, rows()
 
