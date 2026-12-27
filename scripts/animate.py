@@ -32,45 +32,81 @@ def _rgb(hex_colour: str) -> tuple[int, int, int]:
     return int(h[0:2], 16), int(h[2:4], 16), int(h[4:6], 16)
 
 
-_DARK = {
-    "window": "#1a1a19",
-    "bar": "#242422",
-    "ink": "#e9e8e3",
-    "muted": "#898781",
-    "prompt": "#3987e5",
-    "cursor": "#e9e8e3",
-    "ring": "#2f2f2c",
+_THEMES = {
+    "dark": {
+        "window": "#111111",
+        "bar": "#1A1A1A",
+        "ink": "#F5F5F5",
+        "muted": "#9E9E9E",
+        "prompt": "#FF4D5E",
+        "cursor": "#F5F5F5",
+        "ring": "#2A2A2A",
+        "dot": "#3A3A3A",
+        "shadow": 0.45,
+        "ansi": (
+            [
+                "#9E9E9E",
+                "#FF4D5E",
+                "#3FB27F",
+                "#E3A008",
+                "#F5F5F5",
+                "#FF4D5E",
+                "#CFCFCF",
+                "#9E9E9E",
+            ],
+            [
+                "#CFCFCF",
+                "#FF7A86",
+                "#5CC896",
+                "#F0B429",
+                "#FFFFFF",
+                "#FF7A86",
+                "#E6E6E6",
+                "#FFFFFF",
+            ],
+        ),
+    },
+    "light": {
+        "window": "#FFFFFF",
+        "bar": "#F5F5F5",
+        "ink": "#111111",
+        "muted": "#6B6B6B",
+        "prompt": "#C8102E",
+        "cursor": "#111111",
+        "ring": "#D9D9D9",
+        "dot": "#D0D0D0",
+        "shadow": 0.10,
+        "ansi": (
+            [
+                "#111111",
+                "#C8102E",
+                "#1E7B4F",
+                "#9A6700",
+                "#111111",
+                "#C8102E",
+                "#3D3D3D",
+                "#6B6B6B",
+            ],
+            [
+                "#3D3D3D",
+                "#E0283F",
+                "#2A9D63",
+                "#B07C00",
+                "#111111",
+                "#E0283F",
+                "#111111",
+                "#111111",
+            ],
+        ),
+    },
 }
-_ANSI = TerminalTheme(
-    _rgb(_DARK["window"]),
-    _rgb(_DARK["ink"]),
-    [
-        _rgb(c)
-        for c in (
-            "#383835",
-            "#e66767",
-            "#1baf7a",
-            "#eda100",
-            "#3987e5",
-            "#d55181",
-            "#6da7ec",
-            "#c3c2b7",
-        )
-    ],
-    [
-        _rgb(c)
-        for c in (
-            "#898781",
-            "#f08c8b",
-            "#3cc993",
-            "#f5b83a",
-            "#6da7ec",
-            "#e87ba4",
-            "#9ec5f4",
-            "#ffffff",
-        )
-    ],
-)
+
+
+def _ansi_theme(t: dict) -> TerminalTheme:
+    normal, bright = t["ansi"]
+    return TerminalTheme(
+        _rgb(t["window"]), _rgb(t["ink"]), [_rgb(c) for c in normal], [_rgb(c) for c in bright]
+    )
 
 
 def capture_command(
@@ -81,19 +117,18 @@ def capture_command(
 ) -> str:
     """Run ``command`` with colour forced on and return its ANSI output.
 
-    ``allow_failure`` accepts a non-zero exit status (an audit that finds a Dutch book
-    exits with status 1, like a linter that finds a problem).
+    ``allow_failure`` accepts exit status 1, which an audit returns when it finds a Dutch book.
     """
     argv = shlex.split(command) if isinstance(command, str) else list(command)
     env = {**os.environ, "FORCE_COLOR": "1", "TERM": "xterm-256color", "COLUMNS": str(columns)}
     env.pop("NO_COLOR", None)
-    result = subprocess.run(
-        argv, env=env, cwd=cwd, capture_output=True, text=True, check=not allow_failure
-    )
+    result = subprocess.run(argv, env=env, cwd=cwd, capture_output=True, text=True, check=False)
+    if result.returncode > (1 if allow_failure else 0):
+        raise RuntimeError(f"{shlex.join(argv)} failed: {result.stderr}")
     return result.stdout
 
 
-def _lines_from_ansi(ansi: str, columns: int) -> list[list[tuple[str, str, bool, bool]]]:
+def _lines_from_ansi(ansi: str, columns: int, t: dict) -> list[list[tuple[str, str, bool, bool]]]:
     """Split ANSI output into lines of (text, hex colour, bold, dim) runs."""
     console = Console(
         width=columns, file=io.StringIO(), force_terminal=True, color_system="truecolor"
@@ -105,11 +140,11 @@ def _lines_from_ansi(ansi: str, columns: int) -> list[list[tuple[str, str, bool,
             if not seg.text or seg.control:
                 continue
             style = seg.style
-            colour = _DARK["ink"]
+            colour = t["ink"]
             bold = dim = False
             if style is not None:
                 if style.color is not None:
-                    colour = style.color.get_truecolor(_ANSI, foreground=True).hex
+                    colour = style.color.get_truecolor(_ansi_theme(t), foreground=True).hex
                 bold = bool(style.bold)
                 dim = bool(style.dim)
             runs.append((seg.text, colour, bold, dim))
@@ -128,9 +163,14 @@ def terminal_cast_svg(
     line_seconds: float = 0.07,
     hold_seconds: float = 5.0,
     font_size: float = 13.0,
+    theme: str = "dark",
     allow_failure: bool = False,
 ) -> Path:
-    """Run a real command and save a looping animated SVG of the terminal session."""
+    """Run a real command and save a looping animated SVG of the terminal session.
+
+    Write both themes and serve them with ``<picture>`` so the window matches the
+    reader's GitHub theme.
+    """
     ansi = capture_command(command, columns=columns, cwd=cwd, allow_failure=allow_failure)
     shown = display_command or (command if isinstance(command, str) else shlex.join(command))
     return Path(
@@ -144,6 +184,7 @@ def terminal_cast_svg(
             line_seconds,
             hold_seconds,
             font_size,
+            theme,
         )
     )
 
@@ -158,8 +199,10 @@ def _write_cast(
     line_seconds: float,
     hold_seconds: float,
     font_size: float,
+    theme: str = "dark",
 ) -> Path:
-    lines = _lines_from_ansi(ansi, columns)
+    th = _THEMES[theme]
+    lines = _lines_from_ansi(ansi, columns, th)
     char_w = 0.6 * font_size
     line_h = 1.45 * font_size
     pad_x, pad_top, pad_bottom, bar_h, margin = 22.0, 18.0, 22.0, 36.0, 32.0
@@ -229,7 +272,7 @@ def _write_cast(
         body.append(f'<text class="l{k}" x="{x0:.2f}" y="{y:.2f}">{"".join(spans)}</text>')
 
     y_end = y_cmd + (len(lines) + 1) * line_h
-    d = _DARK
+    d = th
     cy = margin + bar_h / 2
     cursor = (
         f'width="{char_w:.2f}" height="{font_size + 2:.2f}" '
@@ -241,15 +284,15 @@ def _write_cast(
         f'viewBox="0 0 {total_w:.2f} {total_h:.2f}">',
         f"<style>{''.join(css)}</style>",
         '<defs><filter id="sh" x="-10%" y="-10%" width="120%" height="130%">'
-        '<feDropShadow dx="0" dy="12" stdDeviation="14" flood-color="#000" '
-        'flood-opacity="0.28"/></filter>',
+        f'<feDropShadow dx="0" dy="6" stdDeviation="9" flood-color="#000" '
+        f'flood-opacity="{d["shadow"]}"/></filter>',
         f'<clipPath id="win"><rect {win}/></clipPath></defs>',
         f'<rect {win} fill="{d["window"]}" filter="url(#sh)"/>',
         '<g clip-path="url(#win)">',
         f'<rect x="{margin}" y="{margin}" width="{win_w:.2f}" height="{bar_h}" fill="{d["bar"]}"/>',
-        f'<circle cx="{margin + 20}" cy="{cy}" r="6" fill="#ff5f57"/>',
-        f'<circle cx="{margin + 40}" cy="{cy}" r="6" fill="#febc2e"/>',
-        f'<circle cx="{margin + 60}" cy="{cy}" r="6" fill="#28c840"/>',
+        f'<circle cx="{margin + 20}" cy="{cy}" r="6" fill="{d["dot"]}"/>',
+        f'<circle cx="{margin + 40}" cy="{cy}" r="6" fill="{d["dot"]}"/>',
+        f'<circle cx="{margin + 60}" cy="{cy}" r="6" fill="{d["dot"]}"/>',
         f'<text class="t" x="{margin + win_w / 2:.2f}" y="{cy + 4.5:.2f}" text-anchor="middle" '
         f'fill="{d["muted"]}">{html.escape(title)}</text>',
         '<g class="cast">',
@@ -292,6 +335,7 @@ def save_animation(
     import matplotlib.pyplot as plt
     from PIL import Image
 
+    plt.switch_backend("Agg")  # window backends scale the pixel buffer on high-density screens
     stem = Path(stem)
     stem.parent.mkdir(parents=True, exist_ok=True)
     paths = []

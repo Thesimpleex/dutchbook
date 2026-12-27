@@ -32,59 +32,48 @@ def terminal(name: str, args: list[str], display: str, title: str, columns: int)
         log(f"wrote {out.relative_to(ROOT)}")
 
 
-def report(name: str, selector: str | None, clip: int | None, width: int = 1100) -> None:
-    for theme in ("dark", "light"):
-        out = SCREENSHOTS / f"{name}-{theme}.png"
-        report_screenshot(
-            REPORT, out, width=width, selector=selector, clip_height=clip, color_scheme=theme
-        )
-        log(f"wrote {out.relative_to(ROOT)}")
-
-
 def cast() -> None:
-    out = ROOT / "docs" / "animations" / "audit.svg"
-    terminal_cast_svg(
-        [CLI if Path(CLI).exists() else "dutchbook", "audit", DATA, "--spec", SPEC],
-        out,
-        title="dutchbook audit",
-        display_command=f"dutchbook audit {DATA} --spec {SPEC}",
-        columns=108,
-        cwd=ROOT,
-        allow_failure=True,
-    )
-    log(f"wrote {out.relative_to(ROOT)} ({out.stat().st_size / 1e3:.0f} kB)")
+    """Animated terminal session of the example on the first page of the README."""
+    argv = ["check", "rain = 0.7", "wind = 40%", "rain & wind = 0.55"]
+    for theme in ("dark", "light"):
+        out = ROOT / "docs" / "animations" / f"check-{theme}.svg"
+        terminal_cast_svg(
+            [CLI if Path(CLI).exists() else "dutchbook", *argv],
+            out,
+            title="dutchbook check",
+            display_command='dutchbook check "rain = 0.7" "wind = 40%" "rain & wind = 0.55"',
+            columns=80,
+            cwd=ROOT,
+            theme=theme,
+            allow_failure=True,
+        )
+        log(f"wrote {out.relative_to(ROOT)} ({out.stat().st_size / 1e3:.0f} kB)")
 
 
 def main() -> None:
     SCREENSHOTS.mkdir(parents=True, exist_ok=True)
     cast()
-    terminal(
-        "audit",
-        ["audit", DATA, "--spec", SPEC],
-        f"dutchbook audit {DATA} --spec {SPEC}",
-        "dutchbook audit",
-        columns=108,
-    )
-    terminal(
-        "repair",
-        ["repair", DATA, "--spec", SPEC],
-        f"dutchbook repair {DATA} --spec {SPEC}",
-        "dutchbook repair",
-        columns=108,
-    )
+    for name in ("audit", "repair"):
+        terminal(
+            name,
+            [name, DATA, "--spec", SPEC],
+            f"dutchbook {name} {DATA} --spec {SPEC}",
+            f"dutchbook {name}",
+            columns=96,
+        )
     terminal(
         "leaderboard",
         ["forecastbench", "--round", "2024-07-21", "--no-download", "--top", "12"],
-        "dutchbook forecastbench --round 2024-07-21",
+        "dutchbook forecastbench --round 2024-07-21 --top 12",
         "dutchbook forecastbench",
-        columns=124,
+        columns=110,
     )
-    if REPORT.exists():
-        report("report-overview", None, 1000)
-        report("report-example", "#example", None)
-    else:
+    if not REPORT.exists():
         log("docs/forecastbench-report.html missing: run scripts/make_report.py first")
         sys.exit(1)
+    out = SCREENSHOTS / "report-light.png"
+    report_screenshot(REPORT, out, width=1100, clip_height=1250)
+    log(f"wrote {out.relative_to(ROOT)}")
 
 
 if __name__ == "__main__":

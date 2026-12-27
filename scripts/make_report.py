@@ -32,16 +32,16 @@ def main() -> None:
         example=ex,
         example_text={"A": hero["questions"][0], "B": hero["questions"][1]},
         example_caption=(
-            f"{hero['model']}, round {hero['round']}: the tuple with the median guaranteed "
-            "arbitrage among the model's resolved market questions."
+            f"{hero['model']}, round {hero['round']}: the tuple with the median guaranteed profit "
+            "among the model's resolved market questions."
         ),
         figures=[
             (
-                "Mean guaranteed arbitrage per configuration, as elicited and after renormalising.",
-                FIGURES / "incoherence-by-model-light.png",
+                "Share of tuples above a given guaranteed profit, as stated and renormalised",
+                FIGURES / "arbitrage-distribution-light.png",
             ),
             (
-                "Brier score before and after the Brier projection, and against renormalising.",
+                "Brier score as stated, renormalised and repaired",
                 FIGURES / "brier-before-after-light.png",
             ),
         ],

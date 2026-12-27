@@ -13,12 +13,11 @@ from __future__ import annotations
 
 import html
 import io
-import os
 import shlex
-import subprocess
 from collections.abc import Sequence
 from pathlib import Path
 
+from animate import capture_command
 from playwright.sync_api import sync_playwright
 from rich.console import Console
 from rich.terminal_theme import TerminalTheme
@@ -38,66 +37,70 @@ def _terminal_theme(
 
 WINDOW_THEMES = {
     "dark": {
-        "window": "#1a1a19",
-        "bar": "#242422",
-        "ink": "#e9e8e3",
-        "muted": "#898781",
-        "ring": "rgba(255,255,255,0.09)",
-        "prompt": "#3987e5",
+        "window": "#111111",
+        "bar": "#1A1A1A",
+        "ink": "#F5F5F5",
+        "muted": "#9E9E9E",
+        "ring": "rgba(255,255,255,0.10)",
+        "prompt": "#FF4D5E",
+        "dot": "#3A3A3A",
+        "shadow": "0 1px 2px rgba(0,0,0,.30), 0 8px 24px rgba(0,0,0,.35)",
         "ansi": _terminal_theme(
-            "#1a1a19",
-            "#e9e8e3",
+            "#111111",
+            "#F5F5F5",
             [
-                "#383835",
-                "#e66767",
-                "#1baf7a",
-                "#eda100",
-                "#3987e5",
-                "#d55181",
-                "#6da7ec",
-                "#c3c2b7",
+                "#9E9E9E",
+                "#FF4D5E",
+                "#3FB27F",
+                "#E3A008",
+                "#F5F5F5",
+                "#FF4D5E",
+                "#CFCFCF",
+                "#9E9E9E",
             ],
             [
-                "#898781",
-                "#f08c8b",
-                "#3cc993",
-                "#f5b83a",
-                "#6da7ec",
-                "#e87ba4",
-                "#9ec5f4",
-                "#ffffff",
+                "#CFCFCF",
+                "#FF7A86",
+                "#5CC896",
+                "#F0B429",
+                "#FFFFFF",
+                "#FF7A86",
+                "#E6E6E6",
+                "#FFFFFF",
             ],
         ),
     },
     "light": {
-        "window": "#fcfcfb",
-        "bar": "#f0efec",
-        "ink": "#0b0b0b",
-        "muted": "#898781",
-        "ring": "rgba(11,11,11,0.10)",
-        "prompt": "#2a78d6",
+        "window": "#FFFFFF",
+        "bar": "#F5F5F5",
+        "ink": "#111111",
+        "muted": "#6B6B6B",
+        "ring": "rgba(0,0,0,0.10)",
+        "prompt": "#C8102E",
+        "dot": "#D0D0D0",
+        "shadow": "0 1px 2px rgba(0,0,0,.12), 0 2px 6px rgba(0,0,0,.08)",
         "ansi": _terminal_theme(
-            "#fcfcfb",
-            "#0b0b0b",
+            "#FFFFFF",
+            "#111111",
             [
-                "#0b0b0b",
-                "#c93a39",
-                "#007a00",
-                "#9a6a00",
-                "#2a78d6",
-                "#c2457a",
-                "#1c5cab",
-                "#52514e",
+                "#111111",
+                "#C8102E",
+                "#1E7B4F",
+                "#9A6700",
+                "#111111",
+                "#C8102E",
+                "#3D3D3D",
+                "#6B6B6B",
             ],
             [
-                "#52514e",
-                "#e34948",
-                "#008300",
-                "#b07c00",
-                "#256abf",
-                "#d55181",
-                "#184f95",
-                "#0b0b0b",
+                "#3D3D3D",
+                "#E0283F",
+                "#2A9D63",
+                "#B07C00",
+                "#111111",
+                "#E0283F",
+                "#111111",
+                "#111111",
             ],
         ),
     },
@@ -110,43 +113,23 @@ html, body {{ margin: 0; background: transparent; }}
 .window {{
   display: inline-block; min-width: 560px; border-radius: 12px; overflow: hidden;
   background: {window};
-  box-shadow: 0 0 0 1px {ring}, 0 22px 50px rgba(0,0,0,0.26), 0 4px 14px rgba(0,0,0,0.10);
+  box-shadow: 0 0 0 1px {ring}, {shadow};
 }}
 .bar {{ height: 38px; display: flex; align-items: center; padding: 0 14px;
   background: {bar}; position: relative; }}
 .dot {{ width: 12px; height: 12px; border-radius: 50%; margin-right: 8px; }}
 .title {{ position: absolute; left: 0; right: 0; text-align: center; pointer-events: none;
-  font: 500 12.5px "Helvetica Neue", Helvetica, sans-serif; color: {muted}; }}
+  font: 400 12.5px "Helvetica Neue", Helvetica, sans-serif; color: {muted}; }}
 pre {{ margin: 0; padding: 18px 24px 24px; color: {ink}; white-space: pre;
   font: 13px/1.38 ui-monospace, "SF Mono", Menlo, monospace; }}
 .prompt {{ color: {prompt}; }}
 .cmd {{ font-weight: 600; }}
 </style></head><body><div class="stage" id="stage"><div class="window">
-<div class="bar"><span class="dot" style="background:#ff5f57"></span><span class="dot"
-style="background:#febc2e"></span><span class="dot" style="background:#28c840"></span>
+<div class="bar"><span class="dot" style="background:{dot}"></span><span class="dot"
+style="background:{dot}"></span><span class="dot" style="background:{dot}"></span>
 <div class="title">{title}</div></div>
 <pre>{prompt_line}{body}</pre></div></div></body></html>
 """
-
-
-def capture_command(
-    command: Sequence[str] | str,
-    columns: int = 100,
-    cwd: str | Path | None = None,
-    allow_failure: bool = False,
-) -> str:
-    """Run ``command`` with colour forced on and return its ANSI output.
-
-    ``allow_failure`` accepts a non-zero exit status (an audit that finds a Dutch book
-    exits with status 1, like a linter that finds a problem).
-    """
-    argv = shlex.split(command) if isinstance(command, str) else list(command)
-    env = {**os.environ, "FORCE_COLOR": "1", "TERM": "xterm-256color", "COLUMNS": str(columns)}
-    env.pop("NO_COLOR", None)
-    result = subprocess.run(
-        argv, env=env, cwd=cwd, capture_output=True, text=True, check=not allow_failure
-    )
-    return result.stdout
 
 
 def terminal_html(

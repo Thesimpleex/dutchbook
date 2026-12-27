@@ -181,6 +181,20 @@ def test_audit_json_html_and_stake_scaling(files, tmp_path, capsys):
     assert parser.stack == []
 
 
+def test_html_report_of_quotes_with_knowledge(tmp_path, capsys):
+    spec, data, page = tmp_path / "s.toml", tmp_path / "q.csv", tmp_path / "q.html"
+    spec.write_text('[formulas]\na = "A"\nboth = "A & B"\n[knowledge]\nalways = ["B -> A"]\n')
+    data.write_text("id,bid,ask\na,0.20,0.25\nboth,0.40,0.50\n")
+    code, _, _ = run(capsys, "audit", data, "--spec", spec, "--html", page)
+    assert code == 1
+    html = page.read_text()
+    assert "a bettor gains 0.075 whatever happens" in html
+    assert "buy at the ask and sell at the bid" in html
+    assert "Known in advance: B → A" in html
+    assert "bid 0.40" in html
+    assert "nan" not in html
+
+
 @pytest.mark.parametrize("norm", ["l1", "linf", "l2"])
 def test_audit_stake_norms(files, capsys, norm):
     spec, data = files
@@ -320,7 +334,7 @@ def test_forecastbench_command_on_a_local_snapshot(snapshot_tar, tmp_path, capsy
     assert "Model-B (zero shot)" in out
     assert "Always 0.5" not in out
     html = page.read_text()
-    assert "Per-model coherence leaderboard" in html
+    assert "Mean guaranteed profit per model configuration" in html
     assert "separate prompt" in html
     code, out, err = run(capsys, *argv[:-4], "--json")
     payload = json.loads(out)

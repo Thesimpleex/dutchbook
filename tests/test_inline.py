@@ -484,3 +484,34 @@ def test_every_command_has_help_with_an_example(command, capsys):
     out = capsys.readouterr().out
     assert "examples:" in out
     assert f"dutchbook {command}" in out.split("examples:")[1]
+
+
+# --- narrow terminals ------------------------------------------------------------------------
+
+
+def test_no_table_is_cut_at_80_columns(tmp_path, capsys):
+    long = [f"a_rather_long_event_name_{k}" for k in range(4)]
+    atoms = "".join(f'{n} = "What the event {n} stands for, in a sentence"\n' for n in long)
+    formulas = "".join(f'f{k} = "{n}"\n' for k, n in enumerate(long))
+    joint = " & ".join(long)
+    spec = tmp_path / "s.toml"
+    spec.write_text(
+        f'title = "A title that is long enough to break the line of a narrow terminal"\n'
+        f'[atoms]\n{atoms}[formulas]\n{formulas}joint = "{joint}"\nnone = "~({joint})"\n'
+    )
+    rows = "".join(f"g{g},f{k},0.{3 + k + g}5\n" for g in range(2) for k in range(4))
+    rows += "g0,joint,0.4\ng0,none,0.8\ng1,joint,0.7\ng1,none,0.45\n"
+    data = write(tmp_path, "group,id,forecast\n" + rows)
+    files = [data, "--spec", spec, "--width", 80]
+    outputs = [
+        run(capsys, "audit", *files)[1],
+        run(capsys, "audit", *files, "--group", "g1", "--stake-norm", "linf")[1],
+        run(capsys, "repair", *files)[1],
+        run(capsys, "repair", *files, "--group", "g1")[1],
+        run(capsys, "bounds", *files, "--formula", f"{long[0]} | {long[1]}")[1],
+        *(run(capsys, "demo", name, "--width", 80)[1] for name in DEMOS),
+    ]
+    for out in outputs:
+        assert "…" not in out
+        lines = [ln for ln in out.splitlines() if not ln.strip().startswith("dutchbook ")]
+        assert max(len(ln) for ln in lines) <= 80

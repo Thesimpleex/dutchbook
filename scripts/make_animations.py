@@ -8,8 +8,9 @@ from typing import Any
 import numpy as np
 from _common import RESULTS, ROOT, log
 from animate import save_animation
+from matplotlib.ticker import FuncFormatter, MultipleLocator
 
-from dutchbook.viz import style
+from dutchbook.viz import exhibit, style
 
 N_FRAMES = 44
 
@@ -21,46 +22,64 @@ def main() -> None:
     worse = path["tuples_worse_than_unrepaired"]
     n = path["n_tuples"]
     grid = np.linspace(0.0, 1.0, N_FRAMES)
-    lo, hi = min(whole.min(), cells.min()), max(whole.max(), cells.max())
+    assert max(worse) == 0  # the title says so
+    assert min(whole.min(), cells.min()) > 0.14
+    assert max(whole.max(), cells.max()) < 0.22
 
     def draw(ax: Any, p: dict[str, Any], i: int) -> None:
         s = grid[i]
         mask = t <= s + 1e-9
         ts = np.append(t[mask], s)
-        w_now, c_now = np.interp(s, t, whole), np.interp(s, t, cells)
-        ax.plot(ts, np.append(whole[mask], w_now), color=p["series"][0], linewidth=2.4)
-        ax.plot(ts, np.append(cells[mask], c_now), color=p["series"][1], linewidth=2.4)
-        ax.scatter([s, s], [w_now, c_now], color=[p["series"][0], p["series"][1]], s=46, zorder=4)
-        ax.set_xlim(-0.02, 1.02)
-        ax.set_ylim(lo - 0.012, hi + 0.012)
-        ax.set_xlabel("share of the way from each forecast to its coherent projection")
-        ax.set_ylabel("pooled Brier score")
-        ax.figure.subplots_adjust(left=0.11, bottom=0.17, right=0.97, top=0.9)
-        ax.text(0.5, 0.1795, "all six forecasts", color=p["series"][0], fontsize=9.5)
-        ax.text(0.42, 0.1565, "four joint cells only", color=p["series"][1], fontsize=9.5)
-        k = round(s * (len(t) - 1))
-        ax.text(
-            0.98,
-            0.95,
-            f"{worse[k]} of {n:,} resolved tuples\nscore worse than unrepaired",
-            transform=ax.transAxes,
-            ha="right",
-            va="top",
-            fontsize=9,
-            color=p["ink_secondary"],
-        )
-        ax.set_title(
-            f"Repairing incoherent forecasts lowers the Brier score: {w_now:.3f} at {s:.0%}",
-            loc="left",
-            fontsize=10.5,
-        )
+        gap = float(np.interp(s, t, whole) - np.interp(s, t, cells))
+        push = 9 if abs(gap) < 0.007 else 0  # keep the two printed values apart
+        up = 1 if gap >= 0 else -1
+        for values, colour, name, shift in (
+            (whole, p["accent"], "all six forecasts", up * push),
+            (cells, p["ink_secondary"], "four joint cells only", -up * push),
+        ):
+            now = float(np.interp(s, t, values))
+            ax.plot(ts, np.append(values[mask], now), color=colour, lw=2.2, zorder=3)
+            ax.plot([s], [now], "o", ms=6.5, color=colour, zorder=4, clip_on=False)
+            ax.annotate(
+                f"{now:.3f}  {name}",
+                (s, now),
+                xytext=(9, shift),
+                textcoords="offset points",
+                va="center",
+                fontsize=10,
+                color=colour,
+                annotation_clip=False,
+            )
+        ax.set_xlim(0, 1)
+        ax.set_ylim(0.14, 0.22)
+        ax.xaxis.set_major_locator(MultipleLocator(0.2))
+        ax.xaxis.set_major_formatter(FuncFormatter(lambda v, _: f"{100 * v:.0f}%"))
+        ax.yaxis.set_major_locator(MultipleLocator(0.02))
+        ax.grid(axis="x", visible=True)
+        ax.set_xlabel("Share of the way from the forecast to its repaired value")
+        ax.set_ylabel("Mean Brier score")
+        if i == 0:
+            exhibit(
+                ax.figure,
+                p,
+                "The Brier score falls along the whole way to the repaired forecasts; over all "
+                "six, no tuple gets worse",
+                subtitle=f"{n:,} resolved tuples; the vertical axis starts at 0.14",
+                source=(
+                    "Source: ForecastBench combination questions (Karger et al. 2025); "
+                    "dutchbook repair."
+                ),
+                kicker="ForecastBench · repair",
+                wrap=66,
+                right_in=2.15,
+            )
 
     for out in save_animation(
         draw,
         N_FRAMES,
         ROOT / "docs" / "animations" / "repair-path",
         style=style,
-        figsize=(7.4, 4.0),
+        figsize=(8.0, 5.0),
         fps=16,
         dpi=100,
         hold_last=28,

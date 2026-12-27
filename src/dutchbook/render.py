@@ -53,8 +53,8 @@ def price(p: float) -> str:
 
 
 def fixed(x: float, digits: int = 3) -> str:
-    """Fixed-point text that does not depend on solver noise below 1e-12."""
-    return f"{round(float(x), 12):.{digits}f}"
+    """Fixed-point text that does not depend on solver noise."""
+    return f"{round(float(x), 10):.{digits}f}"
 
 
 def side_price(p: float) -> str:
@@ -65,14 +65,18 @@ def side_price(p: float) -> str:
 def signed(x: float, digits: int = 3) -> str:
     if abs(x) < 0.5 * 10**-digits:
         return f"{0.0:.{digits}f}"
-    return f"{round(float(x), 12):+.{digits}f}"
+    return f"{round(float(x), 10):+.{digits}f}"
 
 
 def header_line(console: Console, title: str, parts: Sequence[str]) -> None:
-    line = Text()
-    line.append(title, style="bold")
-    if parts:
-        line.append("  ·  " + "  ·  ".join(parts), style="dim")
+    """Title and facts on one line; on a narrow terminal the line breaks between facts."""
+    line = Text(title, style="bold")
+    for part in parts:
+        if line.cell_len + 5 + len(part) > console.width:
+            console.print(line)
+            line = Text(part, style="dim")
+        else:
+            line.append(f"  ·  {part}", style="dim")
     console.print(line)
 
 
@@ -92,12 +96,12 @@ def atom_legend(console: Console, descriptions: dict[str, str], atoms: Sequence[
 
 def orders_table(orders: Sequence[Order]) -> Table:
     table = simple_table()
-    table.add_column("#", justify="right", style="dim")
-    table.add_column("Side")
-    table.add_column("Contract on")
-    table.add_column("Price", justify="right")
-    table.add_column("Stake", justify="right")
-    table.add_column("Cash now", justify="right")
+    table.add_column("#", justify="right", no_wrap=True, style="dim")
+    table.add_column("Side", no_wrap=True)
+    table.add_column("Contract on", overflow="fold")
+    table.add_column("Price", justify="right", no_wrap=True)
+    table.add_column("Stake", justify="right", no_wrap=True)
+    table.add_column("Cash now", justify="right", no_wrap=True)
     for k, o in enumerate(orders, start=1):
         side = Text(o.side, style="green" if o.side == "BUY" else "red")
         cash = -o.cost
@@ -105,16 +109,20 @@ def orders_table(orders: Sequence[Order]) -> Table:
     return table
 
 
-def payoff_table(audit: Audit, orders: Sequence[Order], scale: float) -> Table:
-    """Net payoff of every bet and in total, in every distinct world."""
+def payoff_table(
+    audit: Audit, orders: Sequence[Order], scale: float, width: int | None = None
+) -> Table:
+    """Net payoff in every distinct world, per bet as well when that fits into ``width``."""
     book, space = audit.book, audit.space
     table = simple_table()
     table.add_column("World", overflow="fold")
-    per_bet = len(orders) <= 6
+    longest = max(len(space.describe_world(w)) for w in range(space.W.shape[0]))
+    room = 14 + 9 * len(orders) + min(longest, 26)
+    per_bet = len(orders) <= 6 and (width is None or room <= width)
     if per_bet:
         for k in range(len(orders)):
-            table.add_column(f"#{k + 1}", justify="right", style="dim")
-    table.add_column("Net payoff", justify="right")
+            table.add_column(f"#{k + 1}", justify="right", no_wrap=True, style="dim")
+    table.add_column("Net payoff", justify="right", no_wrap=True)
     profit = book.profit * scale
     for w in range(space.W.shape[0]):
         cells = []
@@ -199,7 +207,7 @@ def render_audit(
         "Net payoff in every world" if audit.exhaustive else "Net payoff in the generated worlds"
     )
     console.print(heading, style="bold")
-    console.print(payoff_table(audit, orders, scale))
+    console.print(payoff_table(audit, orders, scale, console.width))
     if not audit.exhaustive:
         console.print(
             "the guarantee is certified over all worlds by the pricing MILP; "
@@ -222,16 +230,16 @@ def _conflict(console: Console, audit: Audit, conflict: Conflict, max_listed: in
     console.print(Text.assemble(("Conflict: ", "bold red"), (what, "bold")))
     grid = Table.grid(padding=(0, 2))
     grid.add_column(overflow="fold")
-    grid.add_column(justify="right")
+    grid.add_column(justify="right", no_wrap=True)
     for j in conflict.indices[:max_listed]:
-        grid.add_row(audit.labels[j], _stated(audit, j))
+        grid.add_row(audit.labels[j], stated(audit, j))
     console.print(Padding(grid, (0, 0, 0, 2), expand=False))
     if n > max_listed:
         console.print(f"  and {n - max_listed} more", style="dim")
     console.print()
 
 
-def _stated(audit: Audit, j: int) -> str:
+def stated(audit: Audit, j: int) -> str:
     """The forecast or quote of one event as text."""
     if audit.quotes is None or audit.quotes.bid[j] == audit.quotes.ask[j]:
         return price(audit.forecasts[j])
@@ -260,7 +268,7 @@ def _witness(console: Console, audit: Audit) -> None:
     )
     table = simple_table()
     table.add_column("World")
-    table.add_column("Probability", justify="right")
+    table.add_column("Probability", justify="right", no_wrap=True)
     for w in range(space.W.shape[0]):
         if book.weights[w] > 1e-9:
             table.add_row(space.describe_world(w), f"{book.weights[w]:.4f}")
@@ -272,10 +280,10 @@ def repair_table(repair: Repair, before: str = "Before", after: str = "After") -
     table = simple_table()
     table.add_column("Forecast of", overflow="fold")
     if repair.weights is not None:
-        table.add_column("Weight", justify="right")
-    table.add_column(before, justify="right")
-    table.add_column(after, justify="right")
-    table.add_column("Change", justify="right")
+        table.add_column("Weight", justify="right", no_wrap=True)
+    table.add_column(before, justify="right", no_wrap=True)
+    table.add_column(after, justify="right", no_wrap=True)
+    table.add_column("Change", justify="right", no_wrap=True)
     for j, name in enumerate(repair.labels):
         old, new = repair.projection.q[j], repair.repaired[j]
         style = "dim" if abs(new - old) < 5e-7 else ""
@@ -312,10 +320,10 @@ def render_repaired(console: Console, repair: Repair) -> None:
 def quotes_table(labels: Sequence[str], quoted: Quotes, tight: CoherentQuotes) -> Table:
     table = simple_table()
     table.add_column("Event", overflow="fold")
-    table.add_column("Bid", justify="right")
-    table.add_column("Ask", justify="right")
-    table.add_column("Coherent bid", justify="right")
-    table.add_column("Coherent ask", justify="right")
+    table.add_column("Bid", justify="right", no_wrap=True)
+    table.add_column("Ask", justify="right", no_wrap=True)
+    table.add_column("Coherent bid", justify="right", no_wrap=True)
+    table.add_column("Coherent ask", justify="right", no_wrap=True)
     for j, name in enumerate(labels):
         table.add_row(
             name,
@@ -397,10 +405,10 @@ def render_repair(
     if repair.weights is not None:
         console.print("Weighted Brier score in every world", style="bold")
     wt.add_column("World", overflow="fold")
-    wt.add_column("Before", justify="right")
-    wt.add_column("After", justify="right")
-    wt.add_column("Improvement", justify="right")
-    wt.add_column("Guaranteed", justify="right")
+    wt.add_column("Before", justify="right", no_wrap=True)
+    wt.add_column("After", justify="right", no_wrap=True)
+    wt.add_column("Improvement", justify="right", no_wrap=True)
+    wt.add_column("Guaranteed", justify="right", no_wrap=True)
     for w in range(space.W.shape[0]):
         wt.add_row(
             space.describe_world(w),
@@ -436,9 +444,9 @@ def render_bounds_table(
     console.print()
     console.print(f"Coherent range of  {target}", style="bold", markup=False)
     table = group_table()
-    table.add_column("Lower", justify="right")
-    table.add_column("Upper", justify="right")
-    table.add_column("Width", justify="right")
+    table.add_column("Lower", justify="right", no_wrap=True)
+    table.add_column("Upper", justify="right", no_wrap=True)
+    table.add_column("Width", justify="right", no_wrap=True)
     broken = 0
     for name, b in rows:
         if isinstance(b, IncoherentForecastsError):

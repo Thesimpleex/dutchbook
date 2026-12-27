@@ -543,7 +543,7 @@ def cmd_audit(args: argparse.Namespace, console: Console) -> int:
             Row(s.group, len(s.ids), a.book.profit, a.distances["l2"])
             for s, a in zip(job.sets, results, strict=True)
         ]
-    profits = np.round([r.profit for r in rows], 12)  # ties go to the first set in the file
+    profits = np.round([r.profit for r in rows], 10)  # ties go to the first set in the file
     k = int(np.argmax(profits))
     worst_set = job.sets[k]
     worst = results[k] if results else _audit_one(job, worst_set, args.stake_norm, args.method)
@@ -578,6 +578,7 @@ def cmd_audit(args: argparse.Namespace, console: Console) -> int:
             descriptions=job.spec.atoms,
             stake_norm_text=NORM_TEXT[args.stake_norm],
             scale=args.stake,
+            conflict=conflict,
         )
         _write_text(args.html, page)
         console.print(f"\nHTML report written to {args.html}", style="dim", soft_wrap=True)
@@ -608,10 +609,10 @@ def _counts(job: Job, a: Audit | Repair) -> list[str]:
 
 def _summary_table(rows: Sequence[Row], scale: float) -> Any:
     table = group_table()
-    table.add_column("Forecasts", justify="right")
+    table.add_column("Forecasts", justify="right", no_wrap=True)
     table.add_column("Status")
-    table.add_column("Guaranteed profit", justify="right")
-    table.add_column("Euclidean distance", justify="right")
+    table.add_column("Guaranteed profit", justify="right", no_wrap=True)
+    table.add_column("Euclidean distance", justify="right", no_wrap=True)
     for r in rows:
         status = Text("incoherent", "red") if r.profit > 0 else Text("coherent", "green")
         cells = (fixed(r.profit * scale), fixed(r.distance))
@@ -679,8 +680,8 @@ def _repair_points(
     ranked = sorted(points, key=lambda r: -r[1].certificate.divergence)
     if several:
         table = group_table()
-        table.add_column("D(p, q)", justify="right")
-        table.add_column("Min improvement", justify="right")
+        table.add_column("D(p, q)", justify="right", no_wrap=True)
+        table.add_column("Min improvement", justify="right", no_wrap=True)
         table.add_column("Dominance")
         for s, rep in ranked:
             c = rep.certificate
@@ -706,7 +707,7 @@ def _repair_spreads(
     ranked = sorted(spreads, key=lambda r: -r[1].widening)
     if several:
         table = group_table()
-        table.add_column("Widening needed", justify="right")
+        table.add_column("Widening needed", justify="right", no_wrap=True)
         for s, t in ranked:
             table.add_row(s.group, f"{t.widening:.4f}")
         console.print()
@@ -820,7 +821,9 @@ def cmd_bounds(args: argparse.Namespace, console: Console) -> int:
 
 def _status(console: Console, message: str) -> AbstractContextManager[Any]:
     """A spinner on interactive terminals, nothing when output is piped."""
-    return console.status(message) if console.is_terminal and not console.quiet else nullcontext()
+    if console.quiet or not sys.stdout.isatty():
+        return nullcontext()
+    return console.status(message)
 
 
 def _download(raw: Path, console: Console) -> dict[str, Any]:
@@ -896,12 +899,14 @@ def cmd_forecastbench(args: argparse.Namespace, console: Console) -> int:
         width=min(console.width, 100),
     )
     console.print()
-    console.print(_leaderboard_table(listed[: args.top]))
-    scope = "all variants" if args.all_variants else args.variant
+    common = None if args.all_variants else args.variant
+    console.print(_leaderboard_table(listed[: args.top], common, console.width))
+    scope = common or "all variants"
     shown = min(len(listed), args.top)
     console.print(
-        f"{shown} of {len(listed)} configurations shown ({scope}, at least {args.min_tuples} "
-        "tuples, most coherent first)\nprofit: guaranteed gain per unit of total stake",
+        f"{shown} of {len(listed)} configurations, most coherent first ({scope}, "
+        f"{args.min_tuples}+ tuples)\nprofit: guaranteed gain per unit of total stake\n"
+        "Brier: mean score of the resolved tuples, lower is better",
         style="dim",
     )
     if args.html:
@@ -928,19 +933,24 @@ def _listed_rows(rows: list[dict[str, Any]], args: argparse.Namespace) -> list[d
     return sorted(keep, key=lambda r: r["mean_arbitrage"])
 
 
-def _leaderboard_table(rows: Sequence[dict[str, Any]]) -> Any:
+def _leaderboard_table(rows: Sequence[dict[str, Any]], variant: str | None, width: int) -> Any:
+    """Leaderboard; below 100 columns a variant common to all rows is dropped from the names."""
     table = simple_table()
-    table.add_column("Model configuration", no_wrap=True, overflow="ellipsis", max_width=52)
-    table.add_column("Tuples", justify="right")
-    table.add_column("Profit ≥ 5%", justify="right")
-    table.add_column("Mean profit", justify="right")
-    table.add_column("After renorm.", justify="right")
-    table.add_column("Brier before", justify="right")
-    table.add_column("after", justify="right")
+    table.add_column("Model configuration", overflow="fold")
+    for head in (
+        "Tuples",
+        "Profit\n≥ 5%",
+        "Mean\nprofit",
+        "Renor-\nmalised",
+        "Brier\nstated",
+        "Brier\nrepaired",
+    ):
+        table.add_column(head, justify="right", no_wrap=True)
+    suffix = f" ({variant})" if variant and width < 100 else ""
     for r in rows:
         has = "brier_raw" in r
         table.add_row(
-            str(r["model"]),
+            str(r["model"]).removesuffix(suffix),
             f"{int(r['n_tuples']):,}",
             f"{100 * r['share_arbitrage_ge_5pct']:.0f}%",
             Text(f"{r['mean_arbitrage']:.3f}", style="bold"),
