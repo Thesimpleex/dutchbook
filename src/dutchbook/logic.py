@@ -568,7 +568,7 @@ def world_space(
 def _admissible(known: Sequence[Formula], values: Mapping[str, Any], n: int) -> np.ndarray:
     """Mask of the worlds that satisfy every formula of ``known``."""
     truth = np.stack([np.broadcast_to(f.evaluate(values), (n,)) for f in known])
-    mask = truth.all(axis=0)
+    mask: np.ndarray = np.logical_and.reduce(truth, axis=0)
     if not mask.any():
         kept = drop_redundant(range(len(known)), lambda ix: not truth[ix].all(axis=0).any())
         raise ContradictoryKnowledgeError([known[i] for i in kept])

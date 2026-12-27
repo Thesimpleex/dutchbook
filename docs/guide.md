@@ -38,7 +38,7 @@ Values are `0.7` or `70%`. A shell needs quotation marks around each item, becau
 
 ## Files
 
-The forecasts are a table with one row per forecast (comma, semicolon or tab), here [`examples/linda.csv`](../examples/linda.csv) and similar. The columns are
+The forecasts are a table with one row per forecast, separated by comma, semicolon or tab ([example](../examples/linda.csv)). The columns are
 
 - `id`: which formula the row refers to; required
 - `forecast`: a probability, or a price range such as `0.55..0.60`
@@ -94,7 +94,7 @@ dutchbook check "yes = 0.45..0.47" "no = 0.42..0.45" --exactly-one "yes, no"
 
 Buying both sides costs 0.92 and returns 1, a profit of 0.040 per unit of total stake (0.5 contracts on each side). `..0.60` gives only an ask and `0.55..` only a bid.
 
-Decimal odds $d$ return $d$ per unit of money, so a contract that pays 1 costs $1/d$. `"home = odds 2.10"` enters that price as an ask without a bid, because a bookmaker sells such contracts and does not buy them; in Python the helper is `price_from_decimal_odds`.
+Decimal odds of 2.10 return 2.10 per unit of money, so a contract that pays 1 costs 1/2.10 = 0.476. `"home = odds 2.10"` enters that price as an ask without a bid, because a bookmaker sells such contracts and does not buy them; in Python the helper is `price_from_decimal_odds`.
 
 After the verdict the tool prints the *tightest coherent quotes*: the lowest and highest price each event can have in any coherent forecast that respects all quotes. If a Dutch book exists, no such forecast exists; then every quote is first widened by the same amount on both sides, the smallest one that removes the Dutch book.
 
@@ -105,7 +105,7 @@ After the verdict the tool prints the *tightest coherent quotes*: the lowest and
 ## Reading the output
 
 - **Guaranteed profit** is what the bets win in the worst world, per unit of total stake. A stake of 1 on an event is one contract that pays 1 if the event happens.
-- **Conflict** lists forecasts that cannot all hold and of which every smaller selection can. It is minimal in that sense, not necessarily the smallest one, and a file can contain further conflicts. The forecasts with the larger guaranteed profit are preferred, so that a conflict of substance is shown before one that only comes from rounding.
+- **Conflict** lists forecasts that cannot all hold and of which every smaller selection can. It is minimal in that sense, not necessarily the smallest one, and a file can contain further conflicts. The search prefers forecasts with a large guaranteed profit, so that a conflict of substance is shown rather than one that only comes from rounding.
 - **Distance to coherence** is the same incoherence measured by the largest change (sup-norm), the sum of changes (ℓ1) and the Euclidean length of the change.
 - **Closest coherent forecasts** minimise the squared change. The line below states the improvement of the Brier score that is certain.
 

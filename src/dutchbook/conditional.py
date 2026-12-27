@@ -112,8 +112,8 @@ class _Setup:
         self.space = world_space(formulas, given=given)
         self.E = self.space.W[:, :m]
         self.H = self.space.W[:, m:]
-        for e, possible in zip(self.events, self.H.any(axis=0), strict=True):
-            if not possible:
+        for e, worlds in zip(self.events, self.H.sum(axis=0), strict=True):
+            if worlds == 0:
                 raise ValueError(
                     f"the condition of '{e}' is false in every admissible world, so this "
                     "conditional forecast is undefined; remove it"
@@ -128,7 +128,7 @@ def _lp_measure(
     functional (``objective`` over ``rows``). Returns feasibility, measure, optimum."""
     from scipy import sparse
 
-    sub = A[np.ix_(rows, cols)]
+    sub = A[rows][:, cols]
     k = rows.size
     a_eq = sparse.csr_matrix(np.vstack([sub.T, np.ones((1, k))]))
     b_eq = np.concatenate([np.zeros(len(cols)), [1.0]])
@@ -191,7 +191,7 @@ def find_conditional_dutch_book(
         return None
     cols = list(verdict.active)
     on = np.where((s.H[:, cols] > 0.5).any(axis=1))[0]
-    sub = s.A[np.ix_(on, cols)]
+    sub = s.A[on][:, cols]
     k, c = sub.shape
     # variables [u (c), v (c), t], s = u - v:  max t  s.t.  t <= sub (u - v),  sum(u + v) <= 1
     a_ub = np.vstack(

@@ -148,7 +148,7 @@ def fig_incoherence_by_model(res: dict[str, Any]):
         exhibit(
             fig,
             p,
-            f"No model is coherent: the sure profit ranges from {raw.min():.2f} to "
+            f"None of the {n} models is coherent: the sure profit ranges from {raw.min():.2f} to "
             f"{raw.max():.2f} as stated and from {ren.min():.2f} to {ren.max():.2f} after "
             "renormalising",
             subtitle=(

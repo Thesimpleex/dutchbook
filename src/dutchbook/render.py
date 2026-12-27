@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import os
+import sys
 from collections.abc import Sequence
 
 import numpy as np
@@ -31,8 +33,18 @@ _UNIT = {
 _DISTANCE_NAME = {"linf": "sup-norm", "l1": "ℓ1", "l2": "Euclidean"}
 
 
+class _Console(Console):
+    def on_broken_pipe(self) -> None:
+        """Go on without output when the reader (``head``, ``less``) has gone.
+
+        Files are still written and the exit status still tells the result.
+        """
+        self.quiet = True
+        os.dup2(os.open(os.devnull, os.O_WRONLY), sys.stdout.fileno())
+
+
 def make_console(width: int | None = None, quiet: bool = False) -> Console:
-    return Console(highlight=False, width=width, quiet=quiet)
+    return _Console(highlight=False, width=width, quiet=quiet)
 
 
 def simple_table() -> Table:

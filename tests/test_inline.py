@@ -515,3 +515,20 @@ def test_no_table_is_cut_at_80_columns(tmp_path, capsys):
         assert "…" not in out
         lines = [ln for ln in out.splitlines() if not ln.strip().startswith("dutchbook ")]
         assert max(len(ln) for ln in lines) <= 80
+
+
+def test_files_are_written_when_the_reader_closes_the_pipe(tmp_path):
+    import subprocess
+    import sys
+
+    assert main(["init", str(tmp_path)]) == 0
+    code = "import sys; from dutchbook.cli import main; sys.exit(main(sys.argv[1:]))"
+    files = [str(tmp_path / "forecasts.csv"), "--spec", str(tmp_path / "events.toml")]
+    argv = [sys.executable, "-c", code, "audit", *files, "--json", str(tmp_path / "a.json")]
+    process = subprocess.Popen(argv, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    process.stdout.close()  # as `| head` does
+    err = process.stderr.read()
+    process.stderr.close()
+    assert process.wait(timeout=60) == 1
+    assert json.loads((tmp_path / "a.json").read_text())["groups"][0]["coherent"] is False
+    assert b"Traceback" not in err
