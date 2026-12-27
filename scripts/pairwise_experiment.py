@@ -15,16 +15,11 @@ from collections import defaultdict
 from concurrent.futures import ProcessPoolExecutor
 
 import numpy as np
-from _common import CACHE, RAW, log, update_results
+from _common import GRAPH_MODELS, log, open_snapshot, snapshot_options, update_results
 
 from dutchbook import PairwiseSystem, audit_pairwise, from_tuples, marginal_consistent
 from dutchbook import forecastbench as fb
 
-CONFIGS = (
-    "Claude-3-5-Sonnet-20240620 (zero shot)",
-    "GPT-4o-2024-05-13 (zero shot)",
-    "Llama-3.3-70B-Instruct-Turbo (zero shot)",
-)
 ENUMERATE_UP_TO = 10
 MAX_ATOMS = 30
 
@@ -81,10 +76,11 @@ def summarise(rows: list[dict[str, float | int | bool]]) -> dict[str, float | in
 def main() -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("--workers", type=int, default=None)
+    snapshot_options(ap)
     args = ap.parse_args()
-    table = fb.load_tuples(RAW, CACHE)
+    _, table = open_snapshot(args)
     result = {}
-    for name in CONFIGS:
+    for name in GRAPH_MODELS:
         every = components_of(table, name)
         comps = [c for c in every if len(c[2].marginals) <= MAX_ATOMS]
         log(f"{name}: {len(comps)} of {len(every)} components with at most {MAX_ATOMS} atoms")

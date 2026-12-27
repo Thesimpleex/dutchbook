@@ -881,8 +881,8 @@ def _status(console: Console, message: str) -> AbstractContextManager[Any]:
     return console.status(message)
 
 
-def _download(raw: Path, console: Console) -> dict[str, Any]:
-    """Fetch the snapshot if there is none or a newer one, and say so before it starts."""
+def _snapshot(raw: Path, update: bool, console: Console) -> dict[str, Any]:
+    """The snapshot on disk; fetched if there is none or ``update`` asks for the published one."""
     from rich.progress import (
         BarColumn,
         DownloadColumn,
@@ -893,18 +893,17 @@ def _download(raw: Path, console: Console) -> dict[str, Any]:
 
     from dutchbook import forecastbench
 
-    known = (raw / forecastbench.SNAPSHOT_NAME).exists()
+    archive = raw / forecastbench.SNAPSHOT_NAME
+    earlier = forecastbench.describe_snapshot(raw) if archive.exists() else {}
+    if earlier and not update:
+        return earlier
     host = urlsplit(forecastbench.SNAPSHOT_URL).netloc
-    if not known:
-        _announce(f"downloading the ForecastBench forecasts, about 133 MB, from {host} to {raw}")
-    started = False
 
     def progress(done: int, total: int) -> None:
-        nonlocal started
-        if known and not started:
-            _announce(f"downloading a newer ForecastBench snapshot, {total / 1e6:.0f} MB, to {raw}")
-        started = True
-        bar.update(task, completed=done, total=total)
+        if done == 0:
+            size = f", {total / 1e6:.0f} MB," if total else ""
+            _announce(f"downloading the ForecastBench snapshot{size} from {host} to {raw}")
+        bar.update(task, completed=done, total=total or None)
 
     with Progress(
         TextColumn("downloading ForecastBench snapshot"),
@@ -916,10 +915,21 @@ def _download(raw: Path, console: Console) -> dict[str, Any]:
     ) as bar:
         task = bar.add_task("dl", total=None)
         try:
-            return forecastbench.download_snapshot(raw, progress=progress)
+            manifest = forecastbench.download_snapshot(raw, progress=progress, update=update)
         except URLError as exc:
-            hint = f"; add --no-download to use the copy in {raw}" if known else ""
-            raise OSError(f"no connection to {host} ({exc.reason}){hint}") from exc
+            hint = (
+                f"run without --update to use the snapshot in {raw}"
+                if earlier
+                else f"{raw} has no snapshot yet, so the first run needs a connection"
+            )
+            raise OSError(f"no connection to {host} ({exc.reason}); {hint}") from exc
+    if earlier.get("sha256") == manifest["sha256"]:
+        _announce(f"the snapshot in {raw} is the one offered online")
+    elif earlier:
+        for path in raw.glob(archive.name.replace(".", "-*.", 1)):
+            if forecastbench.file_sha256(path) == earlier["sha256"]:
+                _announce(f"the earlier snapshot is kept as {path}")
+    return manifest
 
 
 def _announce(message: str) -> None:
@@ -933,7 +943,7 @@ def cmd_forecastbench(args: argparse.Namespace, console: Console) -> int:
     target = raw / forecastbench.SNAPSHOT_NAME
     if args.no_download and not target.exists():
         raise FileNotFoundError(f"{target}: file not found; run without --no-download to fetch it")
-    manifest = forecastbench.read_manifest(raw) if args.no_download else _download(raw, console)
+    manifest = _snapshot(raw, args.update, console)
     with _status(console, "reading combination tuples"):
         table = forecastbench.load_tuples(raw, args.cache_dir)
     rounds = list(table.rounds)
@@ -943,23 +953,26 @@ def cmd_forecastbench(args: argparse.Namespace, console: Console) -> int:
             raise ValueError(
                 f"round {r!r} has no combination questions; available: {', '.join(rounds)}"
             )
+    mask = np.isin(table.round_idx, [rounds.index(r) for r in selected])
+    sub = table.select(mask)
+    round_label = f"round {selected[0]}" if len(selected) == 1 else f"{len(selected)} rounds"
+    variants = [v for v in benchmark.variants(sub) if v]
+    variant = None if args.all_variants else _variant(args.variant, variants, round_label)
     with _status(console, "computing exact Dutch books and projections (cached per round)"):
         metrics = benchmark.cached_metrics(
             table, selected, args.cache_dir, forecastbench.snapshot_digest(raw), args.workers
         )
-    mask = np.isin(table.round_idx, [rounds.index(r) for r in selected])
-    sub = table.select(mask)
     sub_metrics = metrics.select(mask)
     rows = benchmark.model_rows(sub, sub_metrics)
-    listed = _listed_rows(rows, args)
+    listed = _listed_rows(rows, variant, args.min_tuples)
     overall = benchmark.overall_summary(sub, sub_metrics)
-    round_label = selected[0] if len(selected) == 1 else f"{len(selected)} rounds"
+    date = forecastbench.snapshot_date(manifest)
     header_line(
         console,
         "dutchbook forecastbench",
         [
-            f"round {round_label}",
-            f"snapshot {manifest.get('downloaded', '')}",
+            round_label,
+            f"snapshot {date or manifest['sha256'][:8]}",
             f"{overall['n_tuples']:,} tuples",
             f"{overall['n_models']} configurations",
         ],
@@ -973,10 +986,18 @@ def cmd_forecastbench(args: argparse.Namespace, console: Console) -> int:
         ),
         width=min(console.width, 100),
     )
+    note = ""
+    if not args.all_variants and variant != (args.variant or DEFAULT_VARIANT):
+        what = repr(variant) if variant else "every configuration"
+        note = f"this snapshot has no {DEFAULT_VARIANT!r} forecasts; the table lists {what}"
+        others = ", ".join(v for v in variants if v != variant)
+        console.print(
+            Text.assemble(("\nVariant  ", "bold yellow"), f"{note}. Others: {others or 'none'}."),
+            width=min(console.width, 100),
+        )
     console.print()
-    common = None if args.all_variants else args.variant
-    console.print(_leaderboard_table(listed[: args.top], common, console.width))
-    scope = common or "all variants"
+    console.print(_leaderboard_table(listed[: args.top], variant, console.width))
+    scope = variant or "all variants"
     shown = min(len(listed), args.top)
     console.print(
         f"{shown} of {len(listed)} configurations, most coherent first ({scope}, "
@@ -991,25 +1012,60 @@ def cmd_forecastbench(args: argparse.Namespace, console: Console) -> int:
         console.print(f"\nHTML report written to {args.html}", style="dim", soft_wrap=True)
     _emit(
         args.json,
-        {"rounds": selected, "snapshot": manifest, "overall": overall, "configurations": listed},
+        {
+            "rounds": selected,
+            "snapshot": manifest,
+            "variant": variant,
+            "variants": variants,
+            "notes": [note] if note else [],
+            "overall": overall,
+            "configurations": listed,
+        },
     )
     return 0
 
 
-def _listed_rows(rows: list[dict[str, Any]], args: argparse.Namespace) -> list[dict[str, Any]]:
+DEFAULT_VARIANT = "zero shot"
+
+
+def _variant(asked: str | None, found: Sequence[str], where: str) -> str | None:
+    """The prompt variant to list: the one asked for, or the default or what comes closest.
+
+    ``None`` stands for every configuration, if none of them names a variant.
+    """
+    if asked is None:
+        close = [v for v in found if v.startswith(DEFAULT_VARIANT)]
+        return DEFAULT_VARIANT if DEFAULT_VARIANT in found else next(iter([*close, *found]), None)
+    if asked not in found:
+        raise ValueError(
+            f"this snapshot has no variant {asked!r} in {where}; "
+            f"available: {', '.join(found) or 'none'}"
+        )
+    return asked
+
+
+def _listed_rows(
+    rows: list[dict[str, Any]], variant: str | None, min_tuples: int
+) -> list[dict[str, Any]]:
     keep = [
         r
         for r in rows
         if r["kind"] == "model"
-        and r["n_tuples"] >= args.min_tuples
         and r["share_independence_constructed"] < 0.9
-        and (args.all_variants or r["variant"] == args.variant)
+        and variant in (None, r["variant"])
     ]
-    return sorted(keep, key=lambda r: r["mean_arbitrage"])
+    listed = [r for r in keep if r["n_tuples"] >= min_tuples]
+    if not listed:
+        most = max((int(r["n_tuples"]) for r in keep), default=0)
+        raise ValueError(
+            f"no configuration has {min_tuples:,} tuples, the largest has {most:,}; "
+            "choose a smaller --min-tuples"
+        )
+    return sorted(listed, key=lambda r: r["mean_arbitrage"])
 
 
 def _leaderboard_table(rows: Sequence[dict[str, Any]], variant: str | None, width: int) -> Any:
-    """Leaderboard; below 100 columns a variant common to all rows is dropped from the names."""
+    """Leaderboard; a variant common to all rows leaves the names where there is no room for it."""
     table = simple_table()
     table.add_column("Model configuration", overflow="fold")
     for head in (
@@ -1021,7 +1077,9 @@ def _leaderboard_table(rows: Sequence[dict[str, Any]], variant: str | None, widt
         "Brier\nrepaired",
     ):
         table.add_column(head, justify="right", no_wrap=True)
-    suffix = f" ({variant})" if variant and width < 100 else ""
+    longest = max((len(str(r["model"])) for r in rows), default=0)
+    narrow = width < max(100, longest + 54)
+    suffix = f" ({variant})" if variant and narrow else ""
     for r in rows:
         has = "brier_raw" in r
         table.add_row(

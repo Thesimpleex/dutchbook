@@ -26,6 +26,7 @@ import urllib.request
 from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import UTC, datetime
+from email.utils import parsedate_to_datetime
 from pathlib import Path
 from typing import Any
 
@@ -160,7 +161,8 @@ def read_manifest(raw_dir: str | Path = DEFAULT_RAW_DIR) -> dict[str, Any]:
     return json.loads(path.read_text(encoding="utf-8")) if path.exists() else {}
 
 
-def _sha256(path: Path) -> str:
+def file_sha256(path: Path) -> str:
+    """SHA-256 of a file."""
     h = hashlib.sha256()
     with path.open("rb") as fh:
         for block in iter(lambda: fh.read(1 << 20), b""):
@@ -168,43 +170,82 @@ def _sha256(path: Path) -> str:
     return h.hexdigest()
 
 
+def describe_snapshot(raw_dir: str | Path = DEFAULT_RAW_DIR) -> dict[str, Any]:
+    """The manifest of the snapshot on disk; without one that fits the file, size and SHA-256."""
+    path, manifest = Path(raw_dir) / SNAPSHOT_NAME, read_manifest(raw_dir)
+    size = path.stat().st_size
+    if manifest.get("sha256") and manifest.get("size") == size:
+        return manifest
+    return {"file": SNAPSHOT_NAME, "size": size, "sha256": file_sha256(path)}
+
+
 def snapshot_digest(raw_dir: str | Path = DEFAULT_RAW_DIR) -> str:
-    """SHA-256 of the downloaded snapshot (from the manifest if present, else computed)."""
-    manifest = read_manifest(raw_dir)
-    if manifest.get("sha256"):
-        return str(manifest["sha256"])
-    return _sha256(Path(raw_dir) / SNAPSHOT_NAME)
+    """SHA-256 of the snapshot on disk (from the manifest if it describes that file)."""
+    return str(describe_snapshot(raw_dir)["sha256"])
+
+
+def snapshot_date(manifest: dict[str, Any]) -> str:
+    """Date of a snapshot: when the server last modified it, else when it was downloaded."""
+    try:
+        return parsedate_to_datetime(str(manifest["last_modified"])).date().isoformat()
+    except (KeyError, ValueError):
+        return str(manifest.get("downloaded", ""))
+
+
+def remote_snapshot() -> dict[str, Any]:
+    """URL, ETag, last-modified time and size of the published snapshot, without fetching it."""
+    with urllib.request.urlopen(_request(SNAPSHOT_URL, "HEAD"), timeout=60) as head:
+        return {
+            "url": SNAPSHOT_URL,
+            "etag": head.headers.get("ETag", ""),
+            "last_modified": head.headers.get("Last-Modified", ""),
+            "size": int(head.headers.get("Content-Length", "0")),
+        }
+
+
+def _keep(path: Path, date: str) -> Path | None:
+    """Move ``path`` aside under a dated name; ``None`` if the same file is there already."""
+    stem, dot, ending = path.name.partition(".")
+    kept, number = path.with_name(f"{stem}-{date}{dot}{ending}"), 1
+    while kept.exists():
+        if file_sha256(kept) == file_sha256(path):
+            return None
+        number += 1
+        kept = path.with_name(f"{stem}-{date}-{number}{dot}{ending}")
+    path.rename(kept)
+    return kept
 
 
 def download_snapshot(
     raw_dir: str | Path = DEFAULT_RAW_DIR,
     force: bool = False,
     progress: Callable[[int, int], None] | None = None,
+    update: bool = False,
 ) -> dict[str, Any]:
-    """Download the processed forecast sets into ``raw_dir`` and pin the snapshot.
+    """Download the processed forecast sets into ``raw_dir`` unless there is a copy already.
 
-    The remote ETag, last-modified time and size are compared with the manifest of an
-    earlier download; the file is only fetched again when they differ (or ``force``).
+    A copy on disk is used as it is, without a request to the server: the server only offers
+    the current snapshot, which can lack forecasts that an earlier one has. ``update`` fetches
+    the published snapshot if ETag or size differ, ``force`` in any case. The earlier file and
+    its manifest then stay next to the new one under a name with their date.
+
+    ``progress`` receives the bytes read and the total, first with 0 before the transfer starts.
     The manifest records the URL, download date, ETag, size and SHA-256 and is returned.
     """
     raw = Path(raw_dir)
-    raw.mkdir(parents=True, exist_ok=True)
     target = raw / SNAPSHOT_NAME
-    manifest = read_manifest(raw)
-    with urllib.request.urlopen(_request(SNAPSHOT_URL, "HEAD"), timeout=60) as head:
-        etag = head.headers.get("ETag", "")
-        last_modified = head.headers.get("Last-Modified", "")
-        size = int(head.headers.get("Content-Length", "0"))
-    if (
-        not force
-        and target.exists()
-        and manifest.get("etag") == etag
-        and manifest.get("size") == size
-        and target.stat().st_size == size
-    ):
+    manifest = describe_snapshot(raw) if target.exists() else {}
+    if manifest and not (force or update):
         return manifest
+    remote = remote_snapshot()
+    size = remote["size"]
+    if manifest.get("etag") == remote["etag"] and manifest.get("size") == size and not force:
+        return manifest
+    raw.mkdir(parents=True, exist_ok=True)
     tmp = target.with_suffix(".part")
     done = 0
+    if progress:
+        progress(0, size)
     with urllib.request.urlopen(_request(SNAPSHOT_URL), timeout=120) as resp, tmp.open("wb") as out:
         while block := resp.read(1 << 20):
             out.write(block)
@@ -214,19 +255,29 @@ def download_snapshot(
     if size and done != size:
         tmp.unlink(missing_ok=True)
         raise OSError(f"incomplete download: {done} of {size} bytes")
+    digest = file_sha256(tmp)
+    if target.exists() and file_sha256(target) != digest:
+        date = snapshot_date(manifest) or _modified(target)
+        _keep(target, date)
+        if "url" in manifest:
+            _keep(snapshot_manifest_path(raw), date)
     tmp.replace(target)
     manifest = {
         "url": SNAPSHOT_URL,
         "file": SNAPSHOT_NAME,
         "downloaded": datetime.now(UTC).date().isoformat(),
-        "etag": etag,
-        "last_modified": last_modified,
+        "etag": remote["etag"],
+        "last_modified": remote["last_modified"],
         "size": done,
-        "sha256": _sha256(target),
+        "sha256": digest,
         "license": "CC BY-SA 4.0",
     }
     snapshot_manifest_path(raw).write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
     return manifest
+
+
+def _modified(path: Path) -> str:
+    return datetime.fromtimestamp(path.stat().st_mtime, UTC).date().isoformat()
 
 
 def download_question_set(round_date: str, raw_dir: str | Path = DEFAULT_RAW_DIR) -> Path:
@@ -321,7 +372,10 @@ def read_tuples(
 
     A tuple needs all four joint-cell forecasts and both marginal forecasts for the same
     pair and resolution date, none of them imputed by the benchmark. Files without
-    combination questions (the rounds after 2025-08-31) are skipped without parsing.
+    combination questions (the rounds after 2025-08-31) are skipped without parsing. Round and
+    configuration come from the contents of a file, not from its name, which has changed between
+    snapshots; a tuple that two files hold for the same configuration counts once, and
+    ``stats["dropped_duplicates"]`` counts the others.
     """
     stats = {
         "files": 0,
@@ -333,6 +387,7 @@ def read_tuples(
         "dropped_missing_marginals": 0,
         "dropped_invalid_forecast": 0,
     }
+    read: set[tuple[int, int]] = set()
     rounds: dict[str, int] = {}
     models: dict[tuple[str, str, str], int] = {}
     cols: dict[str, list[Any]] = {
@@ -356,7 +411,15 @@ def read_tuples(
             key = (org, str(doc.get("model", "")), _kind(org))
             r_i = rounds.setdefault(round_date, len(rounds))
             m_i = models.setdefault(key, len(models))
+            known: set[tuple[str, str]] = set()
+            if (r_i, m_i) in read:  # another file of the same round and configuration
+                rows = zip(cols["round"], cols["model"], cols["pair"], cols["res"], strict=True)
+                known = {(pair, res) for r, m, pair, res in rows if (r, m) == (r_i, m_i)}
+            read.add((r_i, m_i))
             for q, outcome, pair, res, source in _file_tuples(doc, stats):
+                if (pair, res) in known:
+                    stats["dropped_duplicates"] = stats.get("dropped_duplicates", 0) + 1
+                    continue
                 cols["round"].append(r_i)
                 cols["model"].append(m_i)
                 cols["q"].append(q)

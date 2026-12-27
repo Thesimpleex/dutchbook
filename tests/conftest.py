@@ -1,3 +1,8 @@
+import io
+import json
+import tarfile
+from pathlib import Path
+
 import numpy as np
 import pytest
 
@@ -53,14 +58,51 @@ def tuple_records(pair, q, outcomes=(1, 0, 1, 0, 0, 0), **flags):
     return recs
 
 
+def write_snapshot(folder: Path, files: dict[str, dict]) -> Path:
+    """An archive like the one of ForecastBench with the given files (path in it: contents)."""
+    folder.mkdir(parents=True, exist_ok=True)
+    path = folder / "processed_forecast_sets.tar.gz"
+    with tarfile.open(path, "w:gz") as tar:
+        for name, doc in files.items():
+            blob = json.dumps(doc).encode()
+            info = tarfile.TarInfo(f"forecastbench-processed-forecast-sets/{name}")
+            info.size = len(blob)
+            tar.addfile(info, io.BytesIO(blob))
+    return path
+
+
+@pytest.fixture
+def freeze_tar(tmp_path):
+    """A snapshot like the one of 2026-12-26: "zero shot" and "scratchpad" without freeze values
+    are missing, and the second news run has another file name than in October."""
+    one = tuple_records(("a1", "b1"), [0.6, 0.5, 0.4, 0.3, 0.2, 0.1])
+    two = tuple_records(("a2", "b2"), [0.5] * 6)
+    due = "2024-07-21"
+
+    def of(variant: str, records: list[dict]) -> dict:
+        return forecast_file(f"Model-A ({variant})", "Acme", due, records)
+
+    return write_snapshot(
+        tmp_path / "december",
+        {
+            f"{due}/{due}.Acme.a_scratchpad_with_freeze_values.json": of(
+                "scratchpad with freeze values", one + two
+            ),
+            f"{due}/{due}.Acme.a_zero_shot_with_freeze_values.json": of(
+                "zero shot with freeze values", one
+            ),
+            f"{due}/{due}.Acme.a_scratchpad_with_news.json": of("scratchpad with news", one),
+            f"{due}/{due}.2nd_news.Acme.a_scratchpad_with_news.json": of(
+                "scratchpad with SECOND news", two
+            ),
+        },
+    )
+
+
 @pytest.fixture
 def snapshot_tar(tmp_path):
     """A miniature snapshot: two rounds with combinations (one model each plus a baseline)
     and one later round without combinations, with the data-quality problems of the real one."""
-    import io
-    import json
-    import tarfile
-
     files: dict[str, dict] = {}
     good = tuple_records(("a1", "b1"), [0.6, 0.5, 0.4, 0.3, 0.2, 0.1])
     incoh = tuple_records(("a2", "b2"), [0.5, 0.5, 0.5, 0.5, 0.5, 0.5], outcomes=(0, 1, 0, 0, 1, 0))
@@ -89,11 +131,4 @@ def snapshot_tar(tmp_path):
     files["2025-10-26/m1.json"] = forecast_file(
         "Model-A (zero shot)", "Acme", "2025-10-26", [_rec("z1", [], 0.5, 1)]
     )
-    path = tmp_path / "processed_forecast_sets.tar.gz"
-    with tarfile.open(path, "w:gz") as tar:
-        for name, doc in files.items():
-            blob = json.dumps(doc).encode()
-            info = tarfile.TarInfo(f"forecastbench-processed-forecast-sets/{name}")
-            info.size = len(blob)
-            tar.addfile(info, io.BytesIO(blob))
-    return path
+    return write_snapshot(tmp_path, files)

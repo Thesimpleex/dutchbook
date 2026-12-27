@@ -312,19 +312,30 @@ def build_parser() -> argparse.ArgumentParser:
     f = _command(
         sub,
         "forecastbench",
-        "audit the ForecastBench combination questions (downloads 133 MB once)",
+        "audit the ForecastBench combination questions (downloads the data once)",
         "Audit the forecasts of language models for pairs of related questions (ForecastBench,\n"
-        "CC BY-SA 4.0). The first run downloads the data into --raw-dir, about 133 MB.",
+        "CC BY-SA 4.0). The first run downloads the published snapshot into --raw-dir (95 MB in\n"
+        "December 2026) and takes a few minutes per round. Later runs use the snapshot on disk,\n"
+        "which is never replaced without --update.",
         "  dutchbook forecastbench --round 2024-07-21\n"
+        '  dutchbook forecastbench --round 2024-07-21 --variant "scratchpad with freeze values"\n'
         "  dutchbook forecastbench --round 2024-07-21 --html report.html",
     )
     f.add_argument("--round", dest="round_date", help="forecast due date, e.g. 2024-07-21")
     f.add_argument("--raw-dir", type=Path, default=Path("data/raw"))
     f.add_argument("--cache-dir", type=Path, default=Path("data/cache"))
-    f.add_argument("--no-download", action="store_true", help="fail instead of downloading")
+    fetch = f.add_mutually_exclusive_group()
+    fetch.add_argument("--no-download", action="store_true", help="fail instead of downloading")
+    fetch.add_argument(
+        "--update",
+        action="store_true",
+        help="fetch the published snapshot if it differs from the one on disk, which is kept "
+        "under a name with its date",
+    )
     f.add_argument("--workers", type=_whole(1), help="processes for the LPs (default: all cores)")
     f.add_argument(
-        "--variant", default="zero shot", help="prompt variant to list (default: zero shot)"
+        "--variant",
+        help="prompt variant to list (default: zero shot, or the closest one in the snapshot)",
     )
     f.add_argument("--all-variants", action="store_true", help="list every configuration")
     f.add_argument(

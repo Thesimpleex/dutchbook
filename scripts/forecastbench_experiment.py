@@ -1,6 +1,7 @@
-"""ForecastBench combination questions: download, audit every tuple, write the results.
+"""ForecastBench combination questions: audit every tuple of the snapshot, write the results.
 
-Pipeline: download the processed forecast sets into ``data/raw`` (gitignored), extract the
+Pipeline: take the processed forecast sets in ``data/raw`` (gitignored; downloaded if there are
+none), stop unless they are the snapshot behind ``docs/results.json``, extract the
 complete tuples, solve the exact Dutch-book LP and the Brier projection for every tuple
 (and for the renormalised baseline), aggregate per model configuration, per round and
 overall (with cluster-bootstrap intervals over question pairs), choose a representative
@@ -15,14 +16,22 @@ import hashlib
 import json
 
 import numpy as np
-from _common import CACHE, RAW, ROOT, log, update_results
+from _common import (
+    CACHE,
+    HERO_MODEL,
+    RAW,
+    ROOT,
+    log,
+    open_snapshot,
+    snapshot_options,
+    update_results,
+)
 
 from dutchbook import audit, find_dutch_book
 from dutchbook import benchmark as bm
 from dutchbook import forecastbench as fb
 
 HERO_ROUND = "2024-07-21"
-HERO_MODEL = "GPT-4o (zero shot)"
 MARKET_SOURCES = ("manifold", "metaculus", "polymarket", "infer")
 SEED = 20261004
 
@@ -205,20 +214,10 @@ def write_hero(table: fb.TupleTable, metrics: bm.TupleMetrics, row: int, raw) ->
 def main() -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("--workers", type=int, default=None)
-    ap.add_argument("--no-download", action="store_true", help="use the snapshot in data/raw")
+    snapshot_options(ap)
     args = ap.parse_args()
-    if args.no_download:
-        manifest = fb.read_manifest(RAW)
-    else:
-        log("downloading / checking snapshot")
-        manifest = fb.download_snapshot(
-            RAW,
-            progress=lambda d, t: (
-                log(f"  {d / 1e6:.0f} / {t / 1e6:.0f} MB") if d % (20 << 20) < (1 << 20) else None
-            ),
-        )
     log("reading tuples")
-    table = fb.load_tuples(RAW, CACHE, progress=None)
+    manifest, table = open_snapshot(args)
     digest = fb.snapshot_digest(RAW)
     log(f"{len(table):,} tuples, {len(table.models)} configurations, {len(table.rounds)} rounds")
     metrics = bm.cached_metrics(

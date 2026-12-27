@@ -368,28 +368,85 @@ def test_forecastbench_says_what_it_downloads(snapshot_tar, tmp_path, capsys, mo
 
     from dutchbook import forecastbench as fb
 
-    def offline(raw, progress):
+    def offline(raw, progress, update):
         raise URLError("offline")
 
-    def newer(raw, progress):
-        progress(1, 140_000_000)
+    def online(raw, progress, update):
+        progress(0, 140_000_000)
         progress(140_000_000, 140_000_000)
+        kept = raw / "processed_forecast_sets-2026-10-03.tar.gz"
+        kept.write_bytes((raw / fb.SNAPSHOT_NAME).read_bytes())
         return {"sha256": "0" * 64}
 
     monkeypatch.setattr(fb, "download_snapshot", offline)
     code, out, err = run(capsys, "forecastbench", "--raw-dir", tmp_path / "new")
     assert (code, out.strip()) == (2, "")
-    first, second = err.splitlines()
-    assert "downloading the ForecastBench forecasts, about 133 MB, from" in first
-    assert "dutchbook: error: no connection to" in second
-    assert "--no-download" not in second
+    assert "dutchbook: error: no connection to" in err
+    assert "has no snapshot yet" in err
     argv = ("forecastbench", "--raw-dir", snapshot_tar.parent, "--cache-dir", tmp_path / "c")
-    err = run(capsys, *argv)[2]
-    assert "add --no-download to use the copy in" in err
-    monkeypatch.setattr(fb, "download_snapshot", newer)
-    code, _, err = run(capsys, *argv, "--workers", 1, "--min-tuples", 1)
+    err = run(capsys, *argv, "--update")[2]
+    assert "run without --update to use the snapshot in" in err
+    monkeypatch.setattr(fb, "download_snapshot", online)
+    code, _, err = run(capsys, *argv, "--workers", 1, "--min-tuples", 1, "--update")
     assert code == 0
-    assert err.count("downloading a newer ForecastBench snapshot, 140 MB") == 1
+    assert err.count("downloading the ForecastBench snapshot, 140 MB, from") == 1
+    assert "the earlier snapshot is kept as" in err
+
+
+def test_forecastbench_uses_the_local_archive_without_a_request(
+    snapshot_tar, tmp_path, capsys, monkeypatch
+):
+    from dutchbook import forecastbench as fb
+
+    def no_request(*args, **kwargs):
+        raise AssertionError("request to the server")
+
+    monkeypatch.setattr(fb.urllib.request, "urlopen", no_request)
+    before = snapshot_tar.read_bytes()
+    argv = ("forecastbench", "--raw-dir", snapshot_tar.parent, "--cache-dir", tmp_path / "c")
+    code, out, err = run(capsys, *argv, "--workers", 1, "--min-tuples", 1)
+    assert (code, err) == (0, "")
+    assert "most coherent first (zero shot, 1+ tuples)" in out
+    assert "Variant" not in out
+    assert snapshot_tar.read_bytes() == before
+
+
+def test_forecastbench_without_the_default_variant(freeze_tar, tmp_path, capsys):
+    argv = ("forecastbench", "--raw-dir", freeze_tar.parent, "--cache-dir", tmp_path / "c")
+    argv = (*argv, "--workers", 1)
+    page = tmp_path / "page.html"
+    code, out, err = run(capsys, *argv, "--min-tuples", 1, "--html", page, "--width", 100)
+    text = " ".join(out.split())
+    assert (code, err) == (0, "")
+    assert (
+        "this snapshot has no 'zero shot' forecasts; the table lists 'zero shot with freeze values'"
+    ) in text
+    assert "Others: scratchpad with freeze values, scratchpad with" in text
+    assert "1 of 1 configurations, most coherent first (zero shot with freeze values" in text
+    assert "Prompt variant: zero shot with freeze values." in page.read_text(encoding="utf-8")
+    payload = json.loads(run(capsys, *argv, "--min-tuples", 1, "--json")[1])
+    assert payload["variant"] == "zero shot with freeze values"
+    assert payload["variants"][0] == "scratchpad with freeze values"  # most tuples first
+    assert payload["notes"]
+    assert [r["n_tuples"] for r in payload["configurations"]] == [1]
+    # an explicit choice is taken as it is, without a remark
+    code, out, _ = run(
+        capsys, *argv, "--min-tuples", 1, "--variant", "scratchpad with freeze values"
+    )
+    assert code == 0
+    assert "this snapshot has no" not in out
+    # and an absent one is an error that lists what there is
+    code, out, err = run(capsys, *argv, "--min-tuples", 1, "--variant", "zero shot")
+    assert (code, out.strip()) == (2, "")
+    assert err.count("\n") == 1
+    assert "no variant 'zero shot' in round 2024-07-21; available: scratchpad with freeze" in err
+
+
+def test_forecastbench_never_prints_an_empty_ranking(freeze_tar, tmp_path, capsys):
+    argv = ("forecastbench", "--raw-dir", freeze_tar.parent, "--cache-dir", tmp_path / "c")
+    code, out, err = run(capsys, *argv, "--workers", 1)
+    assert (code, out.strip()) == (2, "")
+    assert "no configuration has 500 tuples, the largest has 1; choose a smaller" in err
 
 
 def test_example_files_are_valid():

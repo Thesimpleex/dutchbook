@@ -499,8 +499,9 @@ def forecastbench_report_html(
         "prices the guaranteed profit against them, and measures how much a repair that uses no "
         "outcome data lowers their Brier score."
     )
+    downloaded = f" downloaded {snapshot['downloaded']}" if snapshot.get("downloaded") else ""
     footer = (
-        f"Data: ForecastBench processed forecast sets, snapshot downloaded {e(snapshot.get('downloaded', ''))} "
+        f"Data: ForecastBench processed forecast sets, snapshot{e(downloaded)} "
         f"(SHA-256 <code>{e(str(snapshot.get('sha256', ''))[:16])}</code>), licensed CC BY-SA 4.0; "
         "numbers derived here are shared under the same licence. Karger et al., ForecastBench, ICLR 2025."
     )

@@ -2,10 +2,11 @@
 
 from __future__ import annotations
 
+import argparse
 import sys
 from pathlib import Path
 
-from _common import ROOT, SCREENSHOTS, log
+from _common import ROOT, SCREENSHOTS, log, open_snapshot, snapshot_options
 from animate import terminal_cast_svg
 from screenshots import report_screenshot, terminal_screenshot
 
@@ -51,6 +52,10 @@ def cast() -> None:
 
 
 def main() -> None:
+    ap = argparse.ArgumentParser(description=__doc__)
+    snapshot_options(ap)
+    args = ap.parse_args()
+    open_snapshot(args)
     SCREENSHOTS.mkdir(parents=True, exist_ok=True)
     cast()
     for name in ("audit", "repair"):

@@ -13,6 +13,7 @@ For every tuple ``q = (P(A), P(B), P(A∧B), P(A∧¬B), P(¬A∧B), P(¬A∧¬B
 
 from __future__ import annotations
 
+from collections import Counter
 from collections.abc import Callable
 from concurrent.futures import ProcessPoolExecutor
 from dataclasses import dataclass
@@ -242,6 +243,21 @@ def split_model_name(name: str) -> tuple[str, str]:
         base, _, variant = name[:-1].partition(" (")
         return base, variant
     return name, ""
+
+
+def variants(table: TupleTable) -> dict[str, int]:
+    """Prompt variants of the model configurations with elicited cells, and their tuples.
+
+    The variant with most tuples comes first.
+    """
+    found: Counter[str] = Counter()
+    for i, (_, name, kind) in enumerate(table.models):
+        mask = table.model_idx == i
+        if kind != "model" or not mask.any():
+            continue
+        if is_independence_constructed(table.q[mask]).mean() <= INDEPENDENCE_SHARE:
+            found[split_model_name(name)[1]] += int(mask.sum())
+    return dict(found.most_common())
 
 
 def summarise(table: TupleTable, metrics: TupleMetrics, mask: np.ndarray) -> dict[str, float]:
