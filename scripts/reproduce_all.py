@@ -26,6 +26,7 @@ STEPS = (
     ("validation", "validation_experiments.py", False),
     ("forecastbench", "forecastbench_experiment.py", True),
     ("pairwise", "pairwise_experiment.py", True),
+    ("extensions", "extension_experiments.py", False),
     ("figures", "make_figures.py", False),
     ("animations", "make_animations.py", False),
     ("report", "make_report.py", False),

@@ -13239,5 +13239,77 @@
   },
   "enumerate_up_to_atoms": 10,
   "max_atoms_per_component": 30
+ },
+ "extensions": {
+  "meta": {
+   "generated": "2026-12-27",
+   "python": "3.12.14",
+   "platform": "macOS-27.3.1-arm64-arm-64bit",
+   "packages": {
+    "dutchbook": "0.2.0",
+    "numpy": "2.5.5",
+    "scipy": "1.18.1",
+    "rich": "15.0.0"
+   }
+  },
+  "seed": 20261227,
+  "quotes": {
+   "instances": 1000,
+   "instances_with_a_dutch_book": 760,
+   "max_abs_error_profit_vs_vertex_enumeration": 1.0408340855860843e-16,
+   "max_abs_difference_bid_equal_ask_vs_point": 0.0,
+   "instances_tightest_quotes": 240,
+   "max_abs_error_tightest_quotes_vs_vertex_enumeration": 2.220446049250313e-16,
+   "exclusive_outcome_instances": 1000,
+   "max_abs_error_exclusive_outcomes_vs_bisection": 2.220446049250313e-16
+  },
+  "background_knowledge": {
+   "instances": 300,
+   "contradictions_reported": 26,
+   "max_abs_difference_column_generation_vs_enumeration": 1.1102230246251565e-16,
+   "min_dominance_margin_admissible_worlds": -8.881784197001252e-16
+  },
+  "weights": {
+   "instances": 1000,
+   "min_dominance_margin_weighted_brier": -7.993605777301127e-15,
+   "instances_where_the_unweighted_score_rises_in_some_world": 303,
+   "max_abs_difference_weights_of_one_vs_none": 0.0
+  },
+  "minimal_conflicts": {
+   "instances": 500,
+   "failures": 0
+  },
+  "threshold_ties": {
+   "as_stated_0.01": {
+    "share_published": 0.9674967583519235,
+    "share_counting_all_ties": 0.9687149762358375,
+    "tuples_at_the_threshold": 4550
+   },
+   "as_stated_0.05": {
+    "share_published": 0.873197186094964,
+    "share_counting_all_ties": 0.8828121935884896,
+    "tuples_at_the_threshold": 14120
+   },
+   "as_stated_0.1": {
+    "share_published": 0.7711747067066163,
+    "share_counting_all_ties": 0.7813067139850225,
+    "tuples_at_the_threshold": 16570
+   },
+   "renormalised_0.01": {
+    "share_published": 0.8996806486386266,
+    "share_counting_all_ties": 0.9002855978121995,
+    "tuples_at_the_threshold": 1386
+   },
+   "renormalised_0.05": {
+    "share_published": 0.5238515176617823,
+    "share_counting_all_ties": 0.5290987683520068,
+    "tuples_at_the_threshold": 8253
+   },
+   "renormalised_0.1": {
+    "share_published": 0.24085890897594822,
+    "share_counting_all_ties": 0.24355443888884268,
+    "tuples_at_the_threshold": 4388
+   }
+  }
  }
 }
