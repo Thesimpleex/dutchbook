@@ -73,8 +73,8 @@ def fig_coherent_range():
         ax.text(0.79, 0.212, "larger than wind alone", fontsize=9, color=p["muted"], ha="right")
         ax.text(
             0.012,
-            0.058,
-            "less than the\nleast overlap",
+            0.044,
+            "less than\nthe least\noverlap",
             fontsize=9,
             color=p["muted"],
             linespacing=1.4,
@@ -205,12 +205,12 @@ def fig_distribution(res: dict[str, Any]):
         ax.yaxis.set_major_formatter(PERCENT)
         ax.grid(axis="x", visible=True)
         ax.set_xlabel("Guaranteed profit per unit of total stake")
-        ax.set_ylabel("Share of tuples above this profit")
+        ax.set_ylabel("Share of tuples with at least this profit")
         exhibit(
             fig,
             p,
-            f"More than {int(100 * a)}% of the forecast tuples allow a sure profit of 5% or more; "
-            f"more than {int(100 * b)}% still do once the four joint cells sum to one",
+            f"{100 * a:.0f}% of the forecast tuples allow a sure profit of at least 5%; "
+            f"{100 * b:.0f}% still do once the four joint cells sum to one",
             subtitle=(
                 f"{o['n_tuples']:,} tuples of six related forecasts by {o['n_models']} "
                 "language-model configurations"
@@ -327,8 +327,8 @@ def fig_geometry():
             va="bottom",
         )
         ax.text(
-            0.555,
-            0.70,
+            0.31,
+            0.255,
             "better in\nboth worlds",
             fontsize=10,
             color=p["accent"],
@@ -361,7 +361,7 @@ def fig_geometry():
 
 
 def main() -> None:
-    res = json.loads(RESULTS.read_text())
+    res = json.loads(RESULTS.read_text(encoding="utf-8"))
     for name, build in (
         ("coherent-range", fig_coherent_range()),
         ("incoherence-by-model", fig_incoherence_by_model(res)),

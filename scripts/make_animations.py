@@ -16,7 +16,7 @@ N_FRAMES = 44
 
 
 def main() -> None:
-    path = json.loads(RESULTS.read_text())["forecastbench"]["repair_path"]
+    path = json.loads(RESULTS.read_text(encoding="utf-8"))["forecastbench"]["repair_path"]
     t = np.array(path["t"])
     whole, cells = np.array(path["brier"]), np.array(path["brier_cells"])
     worse = path["tuples_worse_than_unrepaired"]
