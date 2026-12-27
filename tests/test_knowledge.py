@@ -30,7 +30,7 @@ def simplex_projection(q: np.ndarray) -> np.ndarray:
     return np.maximum(q - css[rho] / (rho + 1), 0.0)
 
 
-# --- cardinality formulas -------------------------------------------------------------------
+# --- cardinality formulas --------------------------------------------------------------------
 
 
 def test_cardinality_formulas_parse_print_and_evaluate():
@@ -70,7 +70,7 @@ def test_milp_encoding_of_cardinality_formulas(formula):
         np.testing.assert_array_equal(oracle(np.where(row > 0.5, -1.0, 1.0)), row)
 
 
-# --- restriction of the worlds --------------------------------------------------------------
+# --- restriction of the worlds ---------------------------------------------------------------
 
 
 def test_worlds_match_a_plain_truth_table():
@@ -227,7 +227,7 @@ def test_many_exclusive_outcomes_beyond_enumeration(rng):
     assert direct.book.profit == pytest.approx(a.book.profit, abs=1e-12)
 
 
-# --- contradictions ---------------------------------------------------------------------------
+# --- contradictions --------------------------------------------------------------------------
 
 
 @pytest.mark.parametrize("method", ["enumerate", "column-generation"])
@@ -248,7 +248,7 @@ def test_atoms_must_cover_the_knowledge():
     assert world_space(["A"], atoms=["B", "A"], given=["A -> B"]).atoms == ("B", "A")
 
 
-# --- conditional forecasts --------------------------------------------------------------------
+# --- conditional forecasts -------------------------------------------------------------------
 
 
 def test_knowledge_constrains_conditional_forecasts():

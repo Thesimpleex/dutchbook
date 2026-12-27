@@ -265,9 +265,13 @@ def test_bounds_command(files, tmp_path, capsys):
     )
     assert code == 1
     assert "INCOHERENT" in out
-    code, _, err = run(capsys, "bounds", data, "--spec", spec, "--formula", "F")
-    assert code == 2
-    assert "--group" in err
+    # without --group every forecast set gets a line, and an incoherent one sets the exit code
+    code, out, _ = run(capsys, "bounds", data, "--spec", spec, "--formula", "F")
+    assert code == 1
+    lines = {ln.split()[0]: ln.split()[1:] for ln in out.splitlines() if ln.strip()}
+    assert lines["fallacy"] == ["incoherent"]
+    assert lines["sound"] == ["0.1000", "0.9500", "0.8500"]
+    assert "1 of 2 forecast sets are incoherent" in out
 
 
 def test_errors_exit_with_code_two(files, capsys, tmp_path):
@@ -318,6 +322,14 @@ def test_forecastbench_command_on_a_local_snapshot(snapshot_tar, tmp_path, capsy
     html = page.read_text()
     assert "Per-model coherence leaderboard" in html
     assert "separate prompt" in html
+    code, out, err = run(capsys, *argv[:-4], "--json")
+    payload = json.loads(out)
+    assert code == 0
+    assert err == ""
+    assert payload["rounds"] == ["2024-07-21"]
+    assert payload["overall"]["n_models"] == 2
+    names = [r["model"] for r in payload["configurations"]]
+    assert sorted(names) == ["Model-A (zero shot)", "Model-B (zero shot)"]
     code, _, err = run(
         capsys,
         "forecastbench",

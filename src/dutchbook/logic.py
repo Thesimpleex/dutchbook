@@ -214,7 +214,7 @@ class AtMostOne(_Count):
 
 
 _COUNT_NAME: dict[type, str] = {ExactlyOne: "exactly_one", AtMostOne: "at_most_one"}
-_COUNT_CLASS: dict[str, type[_Count]] = {name: cls for cls, name in _COUNT_NAME.items()}  # type: ignore[misc]
+_COUNT_CLASS: dict[str, type[_Count]] = {name: cls for cls, name in _COUNT_NAME.items()}
 
 
 def exactly_one(formulas: Iterable[Formula | str]) -> ExactlyOne:
@@ -315,7 +315,7 @@ def _tokenize(text: str) -> list[tuple[str, str, int]]:
 
 
 def _message(text: str, pos: int, problem: str) -> str:
-    return f"{problem} at position {pos}\n  {text}\n  {' ' * pos}^"
+    return f"{problem} at position {pos} of '{text}'"
 
 
 class _Parser:

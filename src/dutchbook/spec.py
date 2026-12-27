@@ -12,36 +12,53 @@ A specification names the formulas that forecasts refer to::
     bank_teller = "B"
     feminist_bank_teller = "F & B"
 
+    [knowledge]                  # optional: what holds in every world
+    always = ["B -> F"]
+    exactly_one = [["A", "B", "C"]]
+    at_most_one = [["D", "E"]]
+
 A forecast table has the columns ``id`` and ``forecast`` and, optionally, ``group`` to
 audit several forecast sets (forecasters, questions, dates) from one file::
 
     group,id,forecast
     typical,bank_teller,0.05
     typical,feminist_bank_teller,0.30
+
+Prices with a spread use the columns ``bid`` and ``ask`` instead of ``forecast``; one of the
+two may stay empty. A ``weight`` column holds the confidence in each forecast for the repair.
 """
 
 from __future__ import annotations
 
 import csv
+import io
 import tomllib
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
+from typing import Any
 
 import numpy as np
 
-from dutchbook.logic import Formula, parse
+from dutchbook.logic import Formula, at_most_one, exactly_one, parse
+from dutchbook.quotes import Quotes, crossed_quote, price_from_decimal_odds
+from dutchbook.suggest import closest, did_you_mean, read_text
 
 DEFAULT_GROUP = "forecasts"
+COLUMNS = ("group", "id", "forecast", "bid", "ask", "weight")
+TABLES = ("title", "atoms", "formulas", "knowledge")
+KNOWLEDGE_KEYS = ("always", "exactly_one", "at_most_one")
 
 
 @dataclass(frozen=True)
 class Spec:
-    """Named formulas, with optional descriptions of the atoms."""
+    """Named formulas, with optional descriptions of the atoms and background knowledge."""
 
     ids: tuple[str, ...]
     formulas: tuple[Formula, ...]
     title: str = ""
     atoms: dict[str, str] = field(default_factory=dict)
+    given: tuple[Formula, ...] = ()
 
     def formula(self, ident: str) -> Formula:
         try:
@@ -52,43 +69,131 @@ class Spec:
 
 @dataclass(frozen=True)
 class ForecastSet:
-    """The forecasts of one group, aligned with a subset of the specification."""
+    """The forecasts of one group, aligned with a subset of the specification.
+
+    ``values`` holds point forecasts (``nan`` where a spread was quoted). ``quotes`` is set
+    when at least one event has a spread, ``weights`` when a ``weight`` column is present.
+    """
 
     group: str
     ids: tuple[str, ...]
     values: np.ndarray
+    quotes: Quotes | None = None
+    weights: np.ndarray | None = None
 
 
 def load_spec(path: str | Path) -> Spec:
     """Read a TOML specification; every formula string is parsed and validated."""
-    path = Path(path)
+    text = read_text(path)
     try:
-        data = tomllib.loads(path.read_text(encoding="utf-8"))
+        data = tomllib.loads(text)
     except tomllib.TOMLDecodeError as exc:
         raise ValueError(f"{path}: invalid TOML: {exc}") from exc
+    for key in data:
+        if key not in TABLES and (hit := closest(key, TABLES, 0.8)):
+            raise ValueError(f"{path}: unknown table [{key}]; did you mean [{hit}]?")
     raw = data.get("formulas")
     if not isinstance(raw, dict) or not raw:
-        raise ValueError(f"{path}: missing or empty [formulas] table")
-    ids, formulas = [], []
-    for ident, text in raw.items():
-        if not isinstance(text, str):
-            raise ValueError(f"{path}: formula {ident!r} must be a string")
-        try:
-            formulas.append(parse(text))
-        except ValueError as exc:
-            raise ValueError(f"{path}: formula {ident!r}: {exc}") from exc
-        ids.append(str(ident))
+        raise ValueError(
+            f'{path}: missing or empty [formulas] table; add lines such as  both = "A & B"'
+        )
+    formulas = [_formula(path, f"formula {ident!r}", text) for ident, text in raw.items()]
     atoms = {str(k): str(v) for k, v in (data.get("atoms") or {}).items()}
-    return Spec(tuple(ids), tuple(formulas), str(data.get("title", "")), atoms)
+    given = _knowledge(path, data.get("knowledge") or {})
+    ids = tuple(str(ident) for ident in raw)
+    return Spec(ids, tuple(formulas), str(data.get("title", "")), atoms, given)
+
+
+def _formula(path: str | Path, where: str, text: Any) -> Formula:
+    if not isinstance(text, str):
+        raise ValueError(f"{path}: {where} must be a string")
+    try:
+        return parse(text)
+    except ValueError as exc:
+        raise ValueError(f"{path}: {where}: {exc}") from exc
+
+
+def _knowledge(path: str | Path, table: Any) -> tuple[Formula, ...]:
+    """Formulas of the ``[knowledge]`` table."""
+    if not isinstance(table, Mapping):
+        raise ValueError(f"{path}: [knowledge] must be a table")
+    out: list[Formula] = []
+    for key, value in table.items():
+        if key not in KNOWLEDGE_KEYS:
+            raise ValueError(f"{path}: [knowledge] {key!r}{did_you_mean(key, KNOWLEDGE_KEYS)}")
+        where = f"[knowledge] {key}"
+        if key == "always":
+            items = [value] if isinstance(value, str) else value
+            if not isinstance(items, list):
+                raise ValueError(f'{path}: {where} must be a list, e.g. ["B -> A"]')
+            out += [_formula(path, where, text) for text in items]
+            continue
+        if not isinstance(value, list) or not value:
+            raise ValueError(f'{path}: {where} must be a list of lists, e.g. [["A", "B", "C"]]')
+        sets = value if all(isinstance(v, list) for v in value) else [value]
+        build = exactly_one if key == "exactly_one" else at_most_one
+        for names in sets:
+            if not names:
+                raise ValueError(f"{path}: {where} contains an empty list")
+            out.append(build([_formula(path, where, text) for text in names]))
+    return tuple(out)
 
 
 def parse_probability(text: str) -> float:
     """``0.3``, ``30%`` or ``.3`` to a float in [0, 1]."""
     s = text.strip()
-    value = float(s[:-1]) / 100.0 if s.endswith("%") else float(s)
+    try:
+        value = float(s[:-1]) / 100.0 if s.endswith("%") else float(s)
+    except ValueError:
+        hint = f"use a decimal point: {s.replace(',', '.')}" if "," in s else "write 0.4 or 40%"
+        raise ValueError(f"could not convert {text!r} to a probability; {hint}") from None
     if not np.isfinite(value) or not 0.0 <= value <= 1.0:
-        raise ValueError(f"probability {text!r} is outside [0, 1]")
+        percent = np.isfinite(value) and 1.0 < value <= 100.0 and not s.endswith("%")
+        hint = f"; write {s}% for a percentage" if percent else ""
+        raise ValueError(f"probability {text!r} is outside [0, 1]{hint}")
     return value
+
+
+def parse_price(text: str) -> float:
+    """A probability, or decimal odds written ``odds 2.10`` (price ``1 / 2.10``)."""
+    s = text.strip()
+    if s[:4].lower() != "odds":
+        return parse_probability(s)
+    try:
+        odds = float(s[4:])
+    except ValueError:
+        raise ValueError(f"could not read the odds in {text!r}; write odds 2.10") from None
+    return price_from_decimal_odds(odds)
+
+
+def parse_quote(text: str) -> tuple[float, float]:
+    """Bid and ask from ``0.7``, ``0.55..0.60``, ``..0.60`` (ask only) or ``0.55..`` (bid only).
+
+    ``odds 2.10`` is an ask of ``1 / 2.10`` without a bid. A missing side is ``nan``.
+    """
+    s = text.strip()
+    if ".." not in s:
+        price = parse_price(s)
+        return (np.nan, price) if s[:4].lower() == "odds" else (price, price)
+    low, high = s.split("..", 1)
+    bid = parse_price(low) if low.strip() else np.nan
+    ask = parse_price(high) if high.strip() else np.nan
+    if np.isnan(bid) and np.isnan(ask):
+        raise ValueError(f"{text!r} has neither a bid nor an ask; write 0.55..0.60")
+    if bid > ask:
+        raise ValueError(crossed_quote(bid, ask))
+    return bid, ask
+
+
+def _reader(path: str | Path) -> tuple[csv.DictReader[str], list[str]]:
+    """CSV reader with normalised header; commas, semicolons and tabs separate columns."""
+    text = read_text(path)
+    first = next((line for line in text.splitlines() if line.strip()), "")
+    delimiter = max(",;\t", key=first.count)
+    reader = csv.DictReader(io.StringIO(text, newline=""), delimiter=delimiter)
+    header = [(h or "").strip().lower() for h in (reader.fieldnames or [])]
+    reader.fieldnames = header
+    return reader, header
 
 
 def read_forecasts(path: str | Path, spec: Spec) -> list[ForecastSet]:
@@ -96,31 +201,86 @@ def read_forecasts(path: str | Path, spec: Spec) -> list[ForecastSet]:
 
     Only the formulas a group actually forecast are audited, in specification order.
     """
-    path = Path(path)
-    with path.open(newline="", encoding="utf-8") as fh:
-        reader = csv.DictReader(fh)
-        header = [h.strip().lower() for h in (reader.fieldnames or [])]
-        if "id" not in header or "forecast" not in header:
-            raise ValueError(f"{path}: needs the columns 'id' and 'forecast' (found {header})")
-        groups: dict[str, dict[str, float]] = {}
-        for line, row in enumerate(reader, start=2):
-            row = {k.strip().lower(): (v or "") for k, v in row.items() if k is not None}
-            ident = row["id"].strip()
-            if ident not in spec.ids:
-                raise ValueError(f"{path}:{line}: id {ident!r} is not defined in the specification")
-            group = row.get("group", "").strip() or DEFAULT_GROUP
-            try:
-                value = parse_probability(row["forecast"])
-            except ValueError as exc:
-                raise ValueError(f"{path}:{line}: {exc}") from exc
-            bucket = groups.setdefault(group, {})
-            if ident in bucket:
-                raise ValueError(f"{path}:{line}: duplicate forecast for {ident!r} in {group!r}")
-            bucket[ident] = value
+    reader, header = _reader(path)
+    if "id" not in header or not {"forecast", "bid", "ask"} & set(header):
+        raise ValueError(
+            f"{path}: needs the columns 'id' and 'forecast' (or 'bid' and 'ask'), found {header}"
+        )
+    for name in header:
+        hit = closest(name, [c for c in COLUMNS if c not in header], 0.8)
+        if name not in COLUMNS and hit:
+            raise ValueError(f"{path}: unknown column {name!r}; did you mean {hit!r}?")
+    groups: dict[str, dict[str, tuple[float, float, float]]] = {}
+    for raw in reader:
+        row = {k: (v or "").strip() for k, v in raw.items() if isinstance(k, str)}
+        if not any(row.values()):
+            continue
+        where = f"{path}:{reader.line_num}"
+        ident = row["id"]
+        if ident not in spec.ids:
+            raise ValueError(
+                f"{where}: id {ident!r} is not defined in the specification"
+                + did_you_mean(ident, spec.ids)
+            )
+        group = row.get("group", "") or DEFAULT_GROUP
+        try:
+            entry = (*_row_quote(row), _row_weight(row, "weight" in header))
+        except ValueError as exc:
+            raise ValueError(f"{where}: {ident}: {exc}") from exc
+        bucket = groups.setdefault(group, {})
+        if ident in bucket:
+            raise ValueError(f"{where}: duplicate forecast for {ident!r} in {group!r}")
+        bucket[ident] = entry
     if not groups:
-        raise ValueError(f"{path}: no forecasts found")
-    out = []
-    for group, values in groups.items():
-        ids = tuple(i for i in spec.ids if i in values)
-        out.append(ForecastSet(group, ids, np.array([values[i] for i in ids])))
-    return out
+        raise ValueError(f"{path}: no forecasts found below the header")
+    return [
+        make_set(group, [i for i in spec.ids if i in rows], rows, "weight" in header)
+        for group, rows in groups.items()
+    ]
+
+
+def make_set(
+    group: str,
+    ids: Sequence[str],
+    rows: Mapping[str, tuple[float, float, float]],
+    weighted: bool = False,
+) -> ForecastSet:
+    """Forecast set from ``id -> (bid, ask, weight)``."""
+    data = np.array([rows[i] for i in ids], dtype=float).reshape(len(ids), 3)
+    quotes = Quotes(data[:, 0], data[:, 1])
+    values = np.where(quotes.bid == quotes.ask, quotes.bid, np.nan)
+    return ForecastSet(
+        group,
+        tuple(ids),
+        values,
+        None if quotes.point else quotes,
+        data[:, 2] if weighted else None,
+    )
+
+
+def _row_quote(row: Mapping[str, str]) -> tuple[float, float]:
+    point, bid, ask = (row.get(c, "") for c in ("forecast", "bid", "ask"))
+    if point:
+        if bid or ask:
+            raise ValueError("give either a forecast or a bid and an ask, not both")
+        return parse_quote(point)
+    if not bid and not ask:
+        raise ValueError("no forecast given")
+    low = parse_price(bid) if bid else np.nan
+    high = parse_price(ask) if ask else np.nan
+    if low > high:
+        raise ValueError(crossed_quote(low, high))
+    return low, high
+
+
+def _row_weight(row: Mapping[str, str], weighted: bool) -> float:
+    text = row.get("weight", "")
+    if not weighted or not text:
+        return 1.0
+    try:
+        weight = float(text)
+    except ValueError:
+        raise ValueError(f"could not read the weight {text!r}; write a positive number") from None
+    if not np.isfinite(weight) or weight <= 0:
+        raise ValueError(f"the weight {text!r} must be a positive number")
+    return weight

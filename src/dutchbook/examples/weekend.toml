@@ -1,0 +1,11 @@
+# Hypothetical numbers for illustration.
+title = "Three forecasts for the weekend"
+
+[atoms]
+rain = "It rains on Saturday"
+wind = "The wind exceeds 40 km/h on Saturday"
+
+[formulas]
+rain = "rain"
+wind = "wind"
+both = "rain & wind"

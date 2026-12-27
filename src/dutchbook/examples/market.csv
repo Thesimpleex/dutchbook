@@ -1,0 +1,6 @@
+id,bid,ask
+cut,0.52,0.55
+no_cut,0.44,0.48
+growth,0.59,0.63
+cut_or_growth,0.88,0.93
+cut_and_growth,0.34,0.38

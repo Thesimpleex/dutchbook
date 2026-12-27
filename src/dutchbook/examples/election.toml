@@ -1,0 +1,19 @@
+# Hypothetical numbers for illustration.
+title = "Who wins the election?"
+
+[atoms]
+Adams = "Adams wins"
+Baker = "Baker wins"
+Clark = "Clark wins"
+runoff = "The election goes to a runoff"
+
+[formulas]
+Adams = "Adams"
+Baker = "Baker"
+Clark = "Clark"
+runoff = "runoff"
+Clark_and_runoff = "Clark & runoff"
+
+[knowledge]
+exactly_one = [["Adams", "Baker", "Clark"]]
+always = ["Clark -> runoff"]

@@ -1,0 +1,13 @@
+# Hypothetical prices for illustration.
+title = "Quotes with a bid and an ask"
+
+[atoms]
+cut = "The central bank cuts rates in June"
+growth = "GDP grows in the second quarter"
+
+[formulas]
+cut = "cut"
+no_cut = "~cut"
+growth = "growth"
+cut_or_growth = "cut | growth"
+cut_and_growth = "cut & growth"

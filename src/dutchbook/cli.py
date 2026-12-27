@@ -1,93 +1,271 @@
-"""Command line interface: ``dutchbook audit | repair | bounds | forecastbench``."""
+"""Command line interface: ``dutchbook check | demo | init | audit | repair | bounds | ...``.
+
+This module only defines the arguments and the start screen, so that ``--help`` answers at
+once; the commands live in :mod:`dutchbook.commands`.
+"""
 
 from __future__ import annotations
 
 import argparse
-import csv
-import json
+import re
 import sys
 from collections.abc import Sequence
-from contextlib import AbstractContextManager, nullcontext
 from pathlib import Path
-from typing import Any
-
-import numpy as np
-from rich import box
-from rich.console import Console
-from rich.progress import BarColumn, DownloadColumn, Progress, TextColumn, TransferSpeedColumn
-from rich.table import Table
-from rich.text import Text
+from typing import Any, NoReturn
 
 from dutchbook import __version__
-from dutchbook.audit import Audit, Method, audit, repair
-from dutchbook.coherence import STAKE_NORMS, StakeNorm
-from dutchbook.extension import IncoherentForecastsError, extension_bounds
-from dutchbook.render import (
-    header_line,
-    make_console,
-    render_audit,
-    render_bounds,
-    render_repair,
-)
-from dutchbook.report import audit_report_html
-from dutchbook.spec import ForecastSet, Spec, load_spec, read_forecasts
+from dutchbook.inline import looks_like_item
+from dutchbook.suggest import closest
 
-_NORM_TEXT = {
-    "l1": "total stake at most 1",
-    "linf": "each stake at most 1",
-    "l2": "Euclidean stake norm at most 1",
-}
+STDOUT = "-"
+"""Value of ``--json`` that prints to standard output."""
+
+START = f"""\
+dutchbook {__version__}: can a set of probability forecasts all be true at once?
+
+If not, bets at the stated prices win in every outcome (a Dutch book).
+dutchbook finds those bets, names the forecasts that conflict, and computes the
+closest forecasts that fit together.
+
+Try it:
+  dutchbook demo
+  dutchbook check "rain = 0.7" "wind = 40%" "rain & wind = 0.55"
+  dutchbook check "yes = 0.55..0.60" "no = 0.30..0.35" --exactly-one "yes, no"
+
+Work with files:
+  dutchbook init                                    (writes the two files below)
+  dutchbook audit forecasts.csv --spec events.toml
+  dutchbook repair forecasts.csv --spec events.toml
+
+All commands: dutchbook --help. One command: dutchbook check --help.
+"""
+
+SYNTAX = """\
+events:     one word each; combine them with & (and), | (or), ~ (not), -> (implies), <-> (iff),
+            and exactly_one(A, B, C), at_most_one(A, B, C)
+values:     0.7 or 70%; 0.55..0.60 for a bid and an ask; ..0.60 for an ask only;
+            odds 2.10 for decimal odds
+exit code:  0 coherent, 1 a Dutch book exists, 2 bad input"""
 
 
-def _add_common(p: argparse.ArgumentParser, method: bool = False) -> None:
-    p.add_argument("forecasts", type=Path, help="CSV with columns id, forecast [, group]")
+class _Parser(argparse.ArgumentParser):
+    """Argument parser whose errors are one line with a suggestion."""
+
+    def error(self, message: str) -> NoReturn:
+        text = " ".join(message.split())
+        choice = re.search(r"invalid choice: '([^']*)' \(choose from (.*)\)", text)
+        if choice:
+            name, known = choice[1], re.findall(r"[\w-]+", choice[2])
+            hit = closest(name, known)
+            option = re.search(r"argument (--[\w-]+)", text)
+            where = f" for {option[1]}" if option else ""
+            tail = f"did you mean '{hit}'?" if hit else f"available: {', '.join(known)}"
+            text = f"unknown {'value' if option else 'command'} '{name}'{where}; {tail}"
+        elif "unrecognized arguments" in text:
+            name = text.split(": ", 1)[1].split()[0]
+            options = [o for a in self._all_actions() for o in a.option_strings]
+            hit = closest(name, options) if name.startswith("-") else None
+            text = f"unknown argument '{name}'" + (f"; did you mean '{hit}'?" if hit else "")
+        elif text.endswith("required: --spec"):
+            text = "--spec is missing: a TOML file with the formulas; 'dutchbook init' writes one"
+        self.exit(2, f"dutchbook: error: {text} (see {self.prog} --help)\n")
+
+    def _all_actions(self) -> list[argparse.Action]:
+        actions = list(self._actions)
+        for action in self._actions:
+            if isinstance(action, argparse._SubParsersAction):
+                for sub in action.choices.values():
+                    actions += sub._actions
+        return actions
+
+
+def _command(sub: Any, name: str, summary: str, description: str, examples: str) -> _Parser:
+    parser: _Parser = sub.add_parser(
+        name,
+        help=summary,
+        description=description,
+        epilog=f"examples:\n{examples}",
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+    )
+    return parser
+
+
+def _add_files(p: argparse.ArgumentParser) -> None:
+    p.add_argument(
+        "forecasts",
+        type=Path,
+        help="CSV with columns id and forecast (or bid, ask); optional: group, weight",
+    )
     p.add_argument("--spec", type=Path, required=True, help="TOML file defining the formulas")
     p.add_argument("--group", help="only this forecast set (default: all, detail for the worst)")
-    p.add_argument("--width", type=int, help="console width (default: terminal width)")
-    if method:
-        p.add_argument(
-            "--method",
-            choices=("auto", "enumerate", "column-generation"),
-            default="auto",
-            help="list all worlds, or generate them with a MILP oracle (auto: beyond 16 atoms)",
-        )
 
 
-def build_parser() -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(
-        prog="dutchbook",
-        description="Find the Dutch book in probability forecasts over logically related events, "
-        "price it exactly, and repair the forecasts.",
+def _add_knowledge(p: argparse.ArgumentParser) -> None:
+    g = p.add_argument_group("background knowledge (each option may be repeated)")
+    g.add_argument(
+        "--given", action="append", default=[], metavar="FORMULA", help="holds in every world"
     )
-    parser.add_argument("--version", action="version", version=f"dutchbook {__version__}")
-    sub = parser.add_subparsers(dest="command", required=True)
-
-    a = sub.add_parser("audit", help="test forecasts for coherence and price the Dutch book")
-    _add_common(a, method=True)
-    a.add_argument(
-        "--stake-norm", choices=STAKE_NORMS, default="l1", help="norm bounding the stakes"
+    g.add_argument(
+        "--exactly-one",
+        action="append",
+        default=[],
+        metavar="'A, B, C'",
+        help="exactly one of these events happens",
     )
-    a.add_argument(
+    g.add_argument(
+        "--at-most-one",
+        action="append",
+        default=[],
+        metavar="'A, B'",
+        help="no two of these events happen together",
+    )
+
+
+def _add_method(p: argparse.ArgumentParser) -> None:
+    p.add_argument(
+        "--method",
+        choices=("auto", "enumerate", "column-generation"),
+        default="auto",
+        help="list all worlds, or generate them with a MILP oracle (auto: beyond 16 atoms)",
+    )
+
+
+def _add_stake(p: argparse.ArgumentParser) -> None:
+    p.add_argument(
+        "--stake-norm",
+        choices=("l1", "linf", "l2"),
+        default="l1",
+        help="bound on the stakes: their sum (l1, default), each one (linf), Euclidean (l2)",
+    )
+    p.add_argument(
         "--stake",
         type=float,
         default=1.0,
-        help="bound on the stake norm; scales stakes and profit linearly (default 1)",
+        help="size of that bound in contracts of payoff 1; scales stakes and profit (default 1)",
     )
+
+
+def _add_output(p: argparse.ArgumentParser) -> None:
+    p.add_argument(
+        "--json",
+        nargs="?",
+        const=STDOUT,
+        metavar="FILE",
+        help="machine-readable result: to standard output, or to FILE",
+    )
+    p.add_argument("--width", type=int, help="console width (default: terminal width)")
+
+
+def build_parser() -> argparse.ArgumentParser:
+    parser = _Parser(
+        prog="dutchbook",
+        description="Find the Dutch book in probability forecasts over logically related events, "
+        "price it exactly, and repair the forecasts.",
+        epilog="Run 'dutchbook' without arguments for a short introduction.",
+    )
+    parser.add_argument("--version", action="version", version=f"dutchbook {__version__}")
+    sub = parser.add_subparsers(dest="command", metavar="command")
+
+    c = _command(
+        sub,
+        "check",
+        "check a few forecasts typed on the command line",
+        "Check forecasts typed on the command line, without files: the conflict, the bets that\n"
+        "win in every outcome, and the closest coherent forecasts.\n\n" + SYNTAX,
+        '  dutchbook check "rain = 0.7" "wind = 40%" "rain & wind = 0.55"\n'
+        '  dutchbook check "final = 0.25" "title = 0.30" --given "title -> final"\n'
+        '  dutchbook check "home = odds 2.10" "away = odds 2.10" --exactly-one "home, away"',
+    )
+    c.add_argument("items", nargs="*", metavar="'EVENT = VALUE'", help="one forecast each")
+    _add_knowledge(c)
+    _add_stake(c)
+    _add_method(c)
+    _add_output(c)
+
+    d = _command(
+        sub,
+        "demo",
+        "run a bundled example",
+        "Run a bundled example with hypothetical numbers: weekend (three forecasts), election\n"
+        "(exclusive outcomes and weights) or market (bid and ask).",
+        "  dutchbook demo\n  dutchbook demo market",
+    )
+    d.add_argument("name", nargs="?", default="weekend", help="weekend, election or market")
+    d.add_argument("--width", type=int, help="console width (default: terminal width)")
+
+    i = _command(
+        sub,
+        "init",
+        "write a starter CSV and TOML",
+        "Write forecasts.csv and events.toml as a starting point. Existing files are kept\n"
+        "unless --force is given.",
+        "  dutchbook init\n  dutchbook init my-forecasts",
+    )
+    i.add_argument("folder", nargs="?", type=Path, default=Path(), help="default: this folder")
+    i.add_argument("--force", action="store_true", help="overwrite existing files")
+
+    a = _command(
+        sub,
+        "audit",
+        "test forecasts for coherence and price the Dutch book",
+        "Test the forecasts of a CSV file for coherence, name the conflicting forecasts and\n"
+        "price the Dutch book. Exit code: 0 coherent, 1 a Dutch book exists, 2 bad input.",
+        "  dutchbook audit forecasts.csv --spec events.toml\n"
+        "  dutchbook audit forecasts.csv --spec events.toml --stake 100 --html report.html\n"
+        "  dutchbook audit forecasts.csv --spec events.toml --json | jq '.groups[].conflict'",
+    )
+    _add_files(a)
+    _add_knowledge(a)
+    _add_stake(a)
+    _add_method(a)
     a.add_argument("--html", type=Path, help="write a self-contained HTML report")
-    a.add_argument("--json", type=Path, help="write the result as JSON")
+    _add_output(a)
 
-    r = sub.add_parser("repair", help="coherentize forecasts and certify the improvement")
-    _add_common(r, method=True)
-    r.add_argument("--divergence", choices=("brier", "kl"), default="brier")
-    r.add_argument("--out", type=Path, help="write repaired forecasts as CSV (group,id,forecast)")
+    r = _command(
+        sub,
+        "repair",
+        "compute the closest coherent forecasts and certify the improvement",
+        "Project the forecasts onto the coherent set. The Brier score of the whole set improves\n"
+        "in every possible world by at least the squared distance moved. With a weight column\n"
+        "the distance and the guarantee refer to the weighted Brier score. Quotes with a bid\n"
+        "and an ask are tightened to their coherent range instead.",
+        "  dutchbook repair forecasts.csv --spec events.toml --out repaired.csv\n"
+        "  dutchbook repair forecasts.csv --spec events.toml --certificate certificate.json",
+    )
+    _add_files(r)
+    _add_knowledge(r)
+    r.add_argument(
+        "--divergence",
+        choices=("brier", "kl"),
+        default="brier",
+        help="score to improve: Brier score (default) or log score (kl)",
+    )
+    _add_method(r)
+    r.add_argument("--out", type=Path, help="write the repaired forecasts as CSV")
     r.add_argument("--certificate", type=Path, help="write the dominance certificate as JSON")
+    _add_output(r)
 
-    b = sub.add_parser("bounds", help="coherent interval for a further formula")
-    _add_common(b)
-    b.add_argument("--formula", required=True, help="the formula to bound, e.g. 'B'")
+    b = _command(
+        sub,
+        "bounds",
+        "range of a further event implied by coherent forecasts",
+        "Smallest and largest probability of a further event that is consistent with the\n"
+        "forecasts, for every forecast set. Exit code 1 if a set is incoherent.",
+        '  dutchbook bounds forecasts.csv --spec events.toml --formula "rain | wind"',
+    )
+    _add_files(b)
+    _add_knowledge(b)
+    b.add_argument("--formula", required=True, help="formula, or the id of one in the TOML file")
+    _add_output(b)
 
-    f = sub.add_parser(
-        "forecastbench", help="audit ForecastBench combination questions (downloads the data)"
+    f = _command(
+        sub,
+        "forecastbench",
+        "audit the ForecastBench combination questions (downloads 133 MB once)",
+        "Audit the forecasts of language models for pairs of related questions (ForecastBench,\n"
+        "CC BY-SA 4.0). The first run downloads the data into --raw-dir, about 133 MB.",
+        "  dutchbook forecastbench --round 2024-07-21\n"
+        "  dutchbook forecastbench --round 2024-07-21 --html report.html",
     )
     f.add_argument("--round", dest="round_date", help="forecast due date, e.g. 2024-07-21")
     f.add_argument("--raw-dir", type=Path, default=Path("data/raw"))
@@ -101,359 +279,45 @@ def build_parser() -> argparse.ArgumentParser:
     f.add_argument("--min-tuples", type=int, default=500, help="smallest configuration to list")
     f.add_argument("--top", type=int, default=15, help="rows to print (most coherent first)")
     f.add_argument("--html", type=Path, help="write the HTML audit report with the leaderboard")
-    f.add_argument("--width", type=int, help="console width")
+    _add_output(f)
     return parser
-
-
-def _select(sets: list[ForecastSet], group: str | None) -> list[ForecastSet]:
-    if group is None:
-        return sets
-    chosen = [s for s in sets if s.group == group]
-    if not chosen:
-        raise ValueError(f"no forecast set named {group!r}; available: {[s.group for s in sets]}")
-    return chosen
-
-
-def _audit_one(spec: Spec, fs: ForecastSet, stake_norm: StakeNorm, method: Method) -> Audit:
-    formulas = [spec.formula(i) for i in fs.ids]
-    return audit(
-        formulas,
-        fs.values,
-        labels=_pretty_labels(spec, fs.ids),
-        stake_norm=stake_norm,
-        method=method,
-    )
-
-
-def _pretty_labels(spec: Spec, ids: Sequence[str]) -> list[str]:
-    return [str(spec.formula(i)) for i in ids]
-
-
-def _audit_json(
-    name: str, a: Audit, spec: Spec, ids: Sequence[str], stake_norm: str, scale: float
-) -> dict[str, Any]:
-    return {
-        "group": name,
-        "coherent": a.coherent,
-        "stake_norm": stake_norm,
-        "guaranteed_profit": a.book.profit * scale,
-        "distances": a.distances,
-        "forecasts": {i: float(v) for i, v in zip(ids, a.forecasts, strict=True)},
-        "orders": [
-            {
-                "id": ids[o.index],
-                "formula": str(spec.formula(ids[o.index])),
-                "side": o.side,
-                "price": o.price,
-                "stake": o.stake,
-            }
-            for o in a.book.orders(a.forecasts, list(ids), scale)
-        ],
-        "payoffs": [
-            {"world": a.space.describe_world(w), "net_payoff": float(a.book.payoffs[w] * scale)}
-            for w in range(a.space.W.shape[0])
-        ],
-    }
-
-
-def cmd_audit(args: argparse.Namespace, console: Console) -> int:
-    spec = load_spec(args.spec)
-    sets = _select(read_forecasts(args.forecasts, spec), args.group)
-    results = [(s, _audit_one(spec, s, args.stake_norm, args.method)) for s in sets]
-    first = results[0][1]
-    info = (
-        [f"{len(first.labels)} forecasts", f"{len(first.space.atoms)} atoms"]
-        + ([f"{first.space.W.shape[0]} worlds"] if first.exhaustive else [])
-        if len(results) == 1
-        else [f"{len(results)} forecast sets"]
-    )
-    header_line(console, "dutchbook audit", [args.forecasts.name, *info])
-    worst_set, worst = max(results, key=lambda r: r[1].book.profit)
-    if len(results) > 1:
-        console.print()
-        console.print(_summary_table(results, args.stake))
-    shown = worst_set.group if len(results) > 1 else None
-    render_audit(
-        console,
-        worst,
-        args.stake_norm,
-        scale=args.stake,
-        descriptions=spec.atoms,
-        group=shown,
-    )
-    if args.html:
-        args.html.parent.mkdir(parents=True, exist_ok=True)
-        args.html.write_text(
-            audit_report_html(
-                [(s.group, a) for s, a in results],
-                title=spec.title or "Coherence audit",
-                source=args.forecasts.name,
-                descriptions=spec.atoms,
-                stake_norm_text=_NORM_TEXT[args.stake_norm],
-                scale=args.stake,
-            ),
-            encoding="utf-8",
-        )
-        console.print(f"\nHTML report written to {args.html}", style="dim")
-    if args.json:
-        payload = {
-            "source": args.forecasts.name,
-            "stake_norm": args.stake_norm,
-            "scale": args.stake,
-            "groups": [
-                _audit_json(s.group, a, spec, s.ids, args.stake_norm, args.stake)
-                for s, a in results
-            ],
-        }
-        args.json.parent.mkdir(parents=True, exist_ok=True)
-        args.json.write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")
-    return 1 if any(not a.coherent for _, a in results) else 0
-
-
-def _summary_table(results: Sequence[tuple[ForecastSet, Audit]], scale: float) -> Table:
-    table = Table(box=box.SIMPLE_HEAD, pad_edge=False, show_edge=False, header_style="bold")
-    table.add_column("Forecast set")
-    table.add_column("Forecasts", justify="right")
-    table.add_column("Status")
-    table.add_column("Guaranteed profit", justify="right")
-    table.add_column("Euclidean distance", justify="right")
-    for s, a in sorted(results, key=lambda r: -r[1].book.profit):
-        status = Text("coherent", "green") if a.coherent else Text("incoherent", "red")
-        table.add_row(
-            s.group,
-            str(len(s.ids)),
-            status,
-            f"{a.book.profit * scale:.3f}",
-            f"{a.distances['l2']:.3f}",
-        )
-    return table
-
-
-def cmd_repair(args: argparse.Namespace, console: Console) -> int:
-    spec = load_spec(args.spec)
-    sets = _select(read_forecasts(args.forecasts, spec), args.group)
-    repairs = []
-    for s in sets:
-        formulas = [spec.formula(i) for i in s.ids]
-        rep = repair(
-            formulas,
-            s.values,
-            labels=_pretty_labels(spec, s.ids),
-            divergence=args.divergence,
-            method=args.method,
-        )
-        repairs.append((s, rep))
-    first_rep = repairs[0][1]
-    info = (
-        [f"{len(first_rep.labels)} forecasts", f"{first_rep.space.W.shape[0]} worlds"]
-        if len(repairs) == 1
-        else [f"{len(repairs)} forecast sets"]
-    )
-    kind = "Brier projection" if args.divergence == "brier" else "KL projection"
-    header_line(console, "dutchbook repair", [args.forecasts.name, kind, *info])
-    worst_set, worst = max(repairs, key=lambda r: r[1].certificate.divergence)
-    if len(repairs) > 1:
-        table = Table(box=box.SIMPLE_HEAD, pad_edge=False, show_edge=False, header_style="bold")
-        table.add_column("Forecast set")
-        table.add_column("D(p, q)", justify="right")
-        table.add_column("Min improvement", justify="right")
-        table.add_column("Dominance")
-        for s, rep in sorted(repairs, key=lambda r: -r[1].certificate.divergence):
-            c = rep.certificate
-            ok = Text("holds", "green") if c.holds else Text("VIOLATED", "bold red")
-            table.add_row(s.group, f"{c.divergence:.4f}", f"{c.min_improvement:.4f}", ok)
-        console.print()
-        console.print(table)
-    render_repair(
-        console,
-        worst,
-        descriptions=spec.atoms,
-        group=worst_set.group if len(repairs) > 1 else None,
-    )
-    if args.out:
-        args.out.parent.mkdir(parents=True, exist_ok=True)
-        with args.out.open("w", newline="", encoding="utf-8") as fh:
-            writer = csv.writer(fh)
-            writer.writerow(["group", "id", "forecast"])
-            for s, rep in repairs:
-                for ident, value in zip(s.ids, rep.repaired, strict=True):
-                    writer.writerow([s.group, ident, f"{value:.10g}"])
-        console.print(f"\nRepaired forecasts written to {args.out}", style="dim")
-    if args.certificate:
-        payload = [
-            {
-                "group": s.group,
-                "divergence": args.divergence,
-                "scoring": rep.certificate.scoring,
-                "guaranteed_improvement": rep.certificate.divergence,
-                "min_improvement": rep.certificate.min_improvement,
-                "duality_gap": rep.certificate.gap,
-                "holds": rep.certificate.holds,
-                "worlds": [
-                    {
-                        "world": rep.space.describe_world(w),
-                        "score_before": float(rep.certificate.score_before[w]),
-                        "score_after": float(rep.certificate.score_after[w]),
-                        "improvement": float(rep.certificate.improvement[w]),
-                    }
-                    for w in range(rep.space.W.shape[0])
-                ],
-            }
-            for s, rep in repairs
-        ]
-        args.certificate.parent.mkdir(parents=True, exist_ok=True)
-        args.certificate.write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")
-    return 0
-
-
-def cmd_bounds(args: argparse.Namespace, console: Console) -> int:
-    spec = load_spec(args.spec)
-    sets = _select(read_forecasts(args.forecasts, spec), args.group)
-    if len(sets) > 1:
-        raise ValueError("several forecast sets found; choose one with --group")
-    s = sets[0]
-    formulas = [spec.formula(i) for i in s.ids]
-    try:
-        bounds = extension_bounds(formulas, s.values, args.formula)
-    except IncoherentForecastsError as exc:
-        console.print(Text(f"INCOHERENT  {exc}", style="bold red"))
-        return 1
-    header_line(console, "dutchbook bounds", [args.forecasts.name, f"{len(s.ids)} forecasts"])
-    render_bounds(console, args.formula, bounds, s.ids)
-    return 0
-
-
-def _status(console: Console, message: str) -> AbstractContextManager[Any]:
-    """A spinner on interactive terminals, nothing when output is piped."""
-    return console.status(message) if sys.stdout.isatty() else nullcontext()
-
-
-def cmd_forecastbench(args: argparse.Namespace, console: Console) -> int:
-    from dutchbook import benchmark, forecastbench
-    from dutchbook.report import forecastbench_report_html
-
-    raw = forecastbench.DEFAULT_RAW_DIR if args.raw_dir is None else args.raw_dir
-    target = raw / forecastbench.SNAPSHOT_NAME
-    if args.no_download and not target.exists():
-        raise FileNotFoundError(f"{target} not found (--no-download given)")
-    if not args.no_download:
-        with Progress(
-            TextColumn("downloading ForecastBench snapshot"),
-            BarColumn(),
-            DownloadColumn(),
-            TransferSpeedColumn(),
-            console=console,
-            transient=True,
-        ) as bar:
-            task = bar.add_task("dl", total=None)
-            manifest = forecastbench.download_snapshot(
-                raw, progress=lambda done, total: bar.update(task, completed=done, total=total)
-            )
-    else:
-        manifest = forecastbench.read_manifest(raw)
-    with _status(console, "reading combination tuples"):
-        table = forecastbench.load_tuples(raw, args.cache_dir)
-    rounds = list(table.rounds)
-    selected = rounds if args.round_date is None else [args.round_date]
-    for r in selected:
-        if r not in rounds:
-            raise ValueError(f"round {r!r} has no combination questions; available: {rounds}")
-    with _status(console, "computing exact Dutch books and projections (cached per round)"):
-        metrics = benchmark.cached_metrics(
-            table, selected, args.cache_dir, forecastbench.snapshot_digest(raw), args.workers
-        )
-    mask = np.isin(table.round_idx, [rounds.index(r) for r in selected])
-    sub = table.select(mask)
-    sub_metrics = metrics.select(mask)
-    rows = benchmark.model_rows(sub, sub_metrics)
-    listed = _listed_rows(rows, args)
-    overall = benchmark.overall_summary(sub, sub_metrics)
-    round_label = selected[0] if len(selected) == 1 else f"{len(selected)} rounds"
-    header_line(
-        console,
-        "dutchbook forecastbench",
-        [
-            f"round {round_label}",
-            f"snapshot {manifest.get('downloaded', '')}",
-            f"{overall['n_tuples']:,} tuples",
-            f"{overall['n_models']} configurations",
-        ],
-    )
-    console.print()
-    console.print(
-        Text.assemble(
-            ("Caveat  ", "bold yellow"),
-            "each joint cell was elicited in a separate prompt, so part of the incoherence is an "
-            "elicitation artefact; the renormalised column rescales the four cells to sum to one.",
-        ),
-        width=min(console.width, 100),
-    )
-    console.print()
-    console.print(_leaderboard_table(listed[: args.top]))
-    scope = "all variants" if args.all_variants else args.variant
-    shown = min(len(listed), args.top)
-    console.print(
-        f"{shown} of {len(listed)} configurations shown ({scope}, at least {args.min_tuples} "
-        "tuples, most coherent first)\nprofit: guaranteed gain per unit of total stake",
-        style="dim",
-    )
-    if args.html:
-        args.html.parent.mkdir(parents=True, exist_ok=True)
-        args.html.write_text(forecastbench_report_html(overall, listed, manifest), encoding="utf-8")
-        console.print(f"\nHTML report written to {args.html}", style="dim")
-    return 0
-
-
-def _listed_rows(rows: list[dict[str, Any]], args: argparse.Namespace) -> list[dict[str, Any]]:
-    keep = [
-        r
-        for r in rows
-        if r["kind"] == "model"
-        and r["n_tuples"] >= args.min_tuples
-        and r["share_independence_constructed"] < 0.9
-        and (args.all_variants or r["variant"] == args.variant)
-    ]
-    return sorted(keep, key=lambda r: r["mean_arbitrage"])
-
-
-def _leaderboard_table(rows: Sequence[dict[str, Any]]) -> Table:
-    table = Table(box=box.SIMPLE_HEAD, pad_edge=False, show_edge=False, header_style="bold")
-    table.add_column("Model configuration", no_wrap=True, overflow="ellipsis", max_width=52)
-    table.add_column("Tuples", justify="right")
-    table.add_column("Profit ≥ 5%", justify="right")
-    table.add_column("Mean profit", justify="right")
-    table.add_column("After renorm.", justify="right")
-    table.add_column("Brier before", justify="right")
-    table.add_column("after", justify="right")
-    for r in rows:
-        has = "brier_raw" in r
-        table.add_row(
-            str(r["model"]),
-            f"{int(r['n_tuples']):,}",
-            f"{100 * r['share_arbitrage_ge_5pct']:.0f}%",
-            Text(f"{r['mean_arbitrage']:.3f}", style="bold"),
-            f"{r['mean_arbitrage_after_renorm']:.3f}",
-            f"{r['brier_raw']:.3f}" if has else "n/a",
-            Text(f"{r['brier_projected']:.3f}", style="green") if has else "n/a",
-        )
-    return table
 
 
 def main(argv: Sequence[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
-    console = make_console(getattr(args, "width", None))
-    handlers = {
-        "audit": cmd_audit,
-        "repair": cmd_repair,
-        "bounds": cmd_bounds,
-        "forecastbench": cmd_forecastbench,
-    }
+    if args.command is None:
+        print(START, end="")
+        return 0
+    if args.command == "check" and args.json not in (None, STDOUT) and looks_like_item(args.json):
+        # "check --json 'rain = 0.7' ...": the value is the first forecast, not a file name
+        args.items.insert(0, args.json)
+        args.json = STDOUT
+    from dutchbook import commands
+
     try:
-        return handlers[args.command](args, console)
-    except (ValueError, FileNotFoundError, KeyError, OSError, RuntimeError) as exc:
-        err = Console(stderr=True, highlight=False)
-        err.print(f"dutchbook: error: {exc}", style="red", markup=False)
-        return 2
+        return commands.run(args)
+    except KeyboardInterrupt:
+        print("dutchbook: interrupted", file=sys.stderr)
+        return 130
+    except BrokenPipeError:
+        sys.stderr.close()  # the reader (head, less) has gone; nothing left to report
+        return 0
+    except OSError as exc:
+        reason = (exc.strerror or str(exc)).lower() if exc.errno else str(exc)
+        name = f"{exc.filename}: " if exc.errno and exc.filename else ""
+        return _fail(f"{name}{reason}")
+    except KeyError as exc:
+        return _fail(str(exc.args[0]) if exc.args else "unknown key")
+    except (ValueError, RuntimeError) as exc:
+        return _fail(str(exc))
+
+
+def _fail(message: str) -> int:
+    from rich.console import Console
+
+    err = Console(stderr=True, highlight=False, soft_wrap=True)
+    err.print(f"dutchbook: error: {' '.join(message.split())}", style="red", markup=False)
+    return 2
 
 
 if __name__ == "__main__":

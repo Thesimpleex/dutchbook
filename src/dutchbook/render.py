@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Sequence
 
+import numpy as np
 from rich import box
 from rich.console import Console
 from rich.padding import Padding
@@ -12,7 +13,10 @@ from rich.text import Text
 
 from dutchbook.audit import Audit, Repair
 from dutchbook.coherence import Order
+from dutchbook.conflict import Conflict
 from dutchbook.extension import ExtensionBounds
+from dutchbook.logic import Formula
+from dutchbook.quotes import CoherentQuotes, IncoherentForecastsError, Quotes
 
 _NORM_TEXT = {
     "l1": "total stake ≤ 1 (profit = sup-norm distance to coherence)",
@@ -27,8 +31,19 @@ _UNIT = {
 _DISTANCE_NAME = {"linf": "sup-norm", "l1": "ℓ1", "l2": "Euclidean"}
 
 
-def make_console(width: int | None = None) -> Console:
-    return Console(highlight=False, width=width)
+def make_console(width: int | None = None, quiet: bool = False) -> Console:
+    return Console(highlight=False, width=width, quiet=quiet)
+
+
+def simple_table() -> Table:
+    return Table(box=box.SIMPLE_HEAD, pad_edge=False, show_edge=False, header_style="bold")
+
+
+def group_table() -> Table:
+    """Table with one row per forecast set."""
+    table = simple_table()
+    table.add_column("Forecast set", overflow="fold")
+    return table
 
 
 def price(p: float) -> str:
@@ -37,8 +52,20 @@ def price(p: float) -> str:
     return s + "0" * max(0, 2 - (len(s) - s.index(".") - 1))
 
 
+def fixed(x: float, digits: int = 3) -> str:
+    """Fixed-point text that does not depend on solver noise below 1e-12."""
+    return f"{round(float(x), 12):.{digits}f}"
+
+
+def side_price(p: float) -> str:
+    """Price of one side of a quote; a dash when the side is not quoted."""
+    return "-" if np.isnan(p) else price(p)
+
+
 def signed(x: float, digits: int = 3) -> str:
-    return f"{x:+.{digits}f}"
+    if abs(x) < 0.5 * 10**-digits:
+        return f"{0.0:.{digits}f}"
+    return f"{round(float(x), 12):+.{digits}f}"
 
 
 def header_line(console: Console, title: str, parts: Sequence[str]) -> None:
@@ -60,11 +87,11 @@ def atom_legend(console: Console, descriptions: dict[str, str], atoms: Sequence[
     grid.add_column()
     for atom, text in shown:
         grid.add_row(atom, text)
-    console.print(Padding(grid, (0, 0, 0, 2)))
+    console.print(Padding(grid, (0, 0, 0, 2), expand=False))
 
 
 def orders_table(orders: Sequence[Order]) -> Table:
-    table = Table(box=box.SIMPLE_HEAD, pad_edge=False, show_edge=False, header_style="bold")
+    table = simple_table()
     table.add_column("#", justify="right", style="dim")
     table.add_column("Side")
     table.add_column("Contract on")
@@ -74,28 +101,27 @@ def orders_table(orders: Sequence[Order]) -> Table:
     for k, o in enumerate(orders, start=1):
         side = Text(o.side, style="green" if o.side == "BUY" else "red")
         cash = -o.cost
-        table.add_row(str(k), side, o.label, price(o.price), f"{o.stake:.3f}", signed(cash))
+        table.add_row(str(k), side, o.label, price(o.price), fixed(o.stake), signed(cash))
     return table
 
 
 def payoff_table(audit: Audit, orders: Sequence[Order], scale: float) -> Table:
     """Net payoff of every bet and in total, in every distinct world."""
     book, space = audit.book, audit.space
-    table = Table(box=box.SIMPLE_HEAD, pad_edge=False, show_edge=False, header_style="bold")
-    table.add_column("World")
+    table = simple_table()
+    table.add_column("World", overflow="fold")
     per_bet = len(orders) <= 6
     if per_bet:
         for k in range(len(orders)):
             table.add_column(f"#{k + 1}", justify="right", style="dim")
     table.add_column("Net payoff", justify="right")
-    q = audit.forecasts
     profit = book.profit * scale
     for w in range(space.W.shape[0]):
         cells = []
         if per_bet:
             for o in orders:
                 sign = 1.0 if o.side == "BUY" else -1.0
-                cells.append(signed(sign * o.stake * (space.W[w, o.index] - q[o.index])))
+                cells.append(signed(sign * o.stake * (space.W[w, o.index] - o.price)))
         total = book.payoffs[w] * scale
         style = "bold green" if total > 0 else "bold"
         table.add_row(space.describe_world(w), *cells, Text(signed(total), style=style))
@@ -115,8 +141,9 @@ def render_audit(
     max_worlds: int = 32,
     descriptions: dict[str, str] | None = None,
     group: str | None = None,
+    conflict: Conflict | None = None,
 ) -> None:
-    """Verdict, bets at the forecaster's own prices, and the payoff in every world."""
+    """Verdict, conflicting forecasts, bets at the stated prices, payoff in every world."""
     book, space = audit.book, audit.space
     console.print()
     if group:
@@ -124,27 +151,40 @@ def render_audit(
         console.print(label, style="dim")
     if descriptions:
         atom_legend(console, descriptions, space.atoms)
-    console.print()
+    if group or descriptions:
+        console.print()
     verdict = Text()
     if audit.coherent:
         verdict.append("COHERENT", style="bold green")
-        verdict.append("  the forecasts lie in the convex hull of the worlds; no Dutch book exists")
+        verdict.append(
+            "  the forecasts can all hold together; no Dutch book exists"
+            if audit.quotes is None
+            else "  some coherent forecast fits inside every quote; no Dutch book exists"
+        )
         console.print(verdict)
         if space.W.shape[0] <= max_worlds:
             _witness(console, audit)
         return
     verdict.append("INCOHERENT", style="bold red")
-    verdict.append(f"  a Dutch book guarantees {book.profit * scale:.3f}", style="bold")
+    verdict.append(f"  a Dutch book guarantees {fixed(book.profit * scale)}", style="bold")
     verdict.append(
         f" {_UNIT[stake_norm] if scale == 1.0 else f'for stake norm {scale:g}'}", style="dim"
     )
     console.print(verdict)
+    console.print("  a Dutch book is a set of bets that wins in every possible world", style="dim")
+    if conflict:
+        _conflict(console, audit, conflict)
     console.print(f"  stake norm: {_NORM_TEXT[stake_norm]}", style="dim")
-    dists = "  ".join(f"{_DISTANCE_NAME[k]} {v:.3f}" for k, v in audit.distances.items())
-    console.print(f"  distance to the nearest coherent forecast: {dists}", style="dim")
+    dists = "  ".join(f"{_DISTANCE_NAME[k]} {fixed(v)}" for k, v in audit.distances.items())
+    console.print(f"  distance to coherence: {dists}", style="dim")
     console.print()
     orders = book.orders(audit.forecasts, audit.labels, scale)
-    console.print("Bets at the forecaster's own prices", style="bold")
+    console.print(
+        "Bets at the forecaster's own prices"
+        if audit.quotes is None
+        else "Bets: buy at the ask, sell at the bid",
+        style="bold",
+    )
     console.print(orders_table(orders))
     console.print("cash now: paid (-) or received (+) by the bettor at those prices", style="dim")
     console.print()
@@ -168,20 +208,141 @@ def render_audit(
         )
 
 
+def _conflict(console: Console, audit: Audit, conflict: Conflict, max_listed: int = 12) -> None:
+    """Name the forecasts of an irreducible conflict."""
+    n, total = len(conflict), len(audit.labels)
+    known = " given what is known" if audit.space.given else ""
+    if n == 1:
+        what = f"this forecast is impossible on its own{known}"
+    elif n == total:
+        what = f"the {n} forecasts cannot all hold{known}, and any {n - 1} of them can"
+    else:
+        what = f"these {n} of {total} forecasts cannot all hold{known}"
+    console.print()
+    console.print(Text.assemble(("Conflict: ", "bold red"), (what, "bold")))
+    grid = Table.grid(padding=(0, 2))
+    grid.add_column(overflow="fold")
+    grid.add_column(justify="right")
+    for j in conflict.indices[:max_listed]:
+        grid.add_row(audit.labels[j], _stated(audit, j))
+    console.print(Padding(grid, (0, 0, 0, 2), expand=False))
+    if n > max_listed:
+        console.print(f"  and {n - max_listed} more", style="dim")
+    console.print()
+
+
+def _stated(audit: Audit, j: int) -> str:
+    """The forecast or quote of one event as text."""
+    if audit.quotes is None or audit.quotes.bid[j] == audit.quotes.ask[j]:
+        return price(audit.forecasts[j])
+    return f"bid {side_price(audit.quotes.bid[j])}  ask {side_price(audit.quotes.ask[j])}"
+
+
+def render_knowledge(console: Console, given: Sequence[Formula]) -> None:
+    """List the background knowledge that restricts the worlds."""
+    if not given:
+        return
+    console.print()
+    console.print("Known to hold in every world", style="bold")
+    for f in given:
+        console.print(f"  {f}", markup=False)
+
+
 def _witness(console: Console, audit: Audit) -> None:
     """A probability measure over worlds that reproduces the forecasts."""
     book, space = audit.book, audit.space
     console.print()
     console.print(
-        "A probability measure over the worlds that realises every forecast", style="bold"
+        "A probability measure over the worlds that realises every forecast"
+        if audit.quotes is None
+        else "A probability measure over the worlds that fits inside every quote",
+        style="bold",
     )
-    table = Table(box=box.SIMPLE_HEAD, pad_edge=False, show_edge=False, header_style="bold")
+    table = simple_table()
     table.add_column("World")
     table.add_column("Probability", justify="right")
     for w in range(space.W.shape[0]):
         if book.weights[w] > 1e-9:
             table.add_row(space.describe_world(w), f"{book.weights[w]:.4f}")
     console.print(table)
+
+
+def repair_table(repair: Repair, before: str = "Before", after: str = "After") -> Table:
+    """Every forecast before and after the projection."""
+    table = simple_table()
+    table.add_column("Forecast of", overflow="fold")
+    if repair.weights is not None:
+        table.add_column("Weight", justify="right")
+    table.add_column(before, justify="right")
+    table.add_column(after, justify="right")
+    table.add_column("Change", justify="right")
+    for j, name in enumerate(repair.labels):
+        old, new = repair.projection.q[j], repair.repaired[j]
+        style = "dim" if abs(new - old) < 5e-7 else ""
+        cells = [] if repair.weights is None else [f"{repair.weights[j]:g}"]
+        change = Text(signed(new - old, 4), style=style)
+        table.add_row(name, *cells, price(old), price(new), change)
+    return table
+
+
+def _score_name(repair: Repair) -> str:
+    if repair.weights is not None:
+        return "weighted Brier score"
+    return "Brier score" if repair.certificate.scoring == "brier" else "log loss"
+
+
+WEIGHT_NOTE = "guaranteed for the weighted score only, not for the unweighted Brier score"
+
+
+def render_repaired(console: Console, repair: Repair) -> None:
+    """Short form for ``check``: the closest coherent forecasts and what they guarantee."""
+    cert = repair.certificate
+    console.print()
+    console.print("Closest coherent forecasts", style="bold")
+    console.print(repair_table(repair, "Given", "Repaired"))
+    worlds = "in every world" + (" that fits what is known" if repair.space.given else "")
+    console.print(
+        f"{_score_name(repair)}: better by at least {cert.min_improvement:.4f} {worlds}",
+        style="dim",
+    )
+    if repair.weights is not None:
+        console.print(WEIGHT_NOTE, style="dim")
+
+
+def quotes_table(labels: Sequence[str], quoted: Quotes, tight: CoherentQuotes) -> Table:
+    table = simple_table()
+    table.add_column("Event", overflow="fold")
+    table.add_column("Bid", justify="right")
+    table.add_column("Ask", justify="right")
+    table.add_column("Coherent bid", justify="right")
+    table.add_column("Coherent ask", justify="right")
+    for j, name in enumerate(labels):
+        table.add_row(
+            name,
+            side_price(quoted.bid[j]),
+            side_price(quoted.ask[j]),
+            price(tight.bid[j]),
+            price(tight.ask[j]),
+        )
+    return table
+
+
+def render_quotes(console: Console, labels: Sequence[str], tight: CoherentQuotes) -> None:
+    """Quoted prices next to the tightest coherent ones."""
+    console.print()
+    console.print("Tightest coherent quotes", style="bold")
+    console.print(quotes_table(labels, tight.quoted, tight))
+    if tight.widening > 0:
+        note = (
+            f"after widening every quote by {tight.widening:.4f} on both sides, the smallest "
+            "uniform change\nthat removes the Dutch book"
+        )
+    else:
+        note = (
+            "the range each event can have given all quotes together; outside it the other\n"
+            "contracts offer the same payoff at a better price"
+        )
+    console.print(note, style="dim")
 
 
 def render_repair(
@@ -195,6 +356,8 @@ def render_repair(
     cert, space = repair.certificate, repair.space
     console.print()
     kind = "Euclidean (Brier)" if repair.divergence == "brier" else "KL (log score)"
+    if repair.weights is not None:
+        kind = "weighted Euclidean (Brier)"
     if group:
         console.print(
             f"{group}  ·  {kind} projection  ·  {len(repair.labels)} forecasts", style="dim"
@@ -202,28 +365,17 @@ def render_repair(
     if descriptions:
         atom_legend(console, descriptions, space.atoms)
     console.print()
-    table = Table(box=box.SIMPLE_HEAD, pad_edge=False, show_edge=False, header_style="bold")
-    table.add_column("Forecast of")
-    table.add_column("Before", justify="right")
-    table.add_column("After", justify="right")
-    table.add_column("Change", justify="right")
-    for name, before, after in zip(
-        repair.labels, repair.projection.q, repair.repaired, strict=True
-    ):
-        delta = after - before
-        style = "dim" if abs(delta) < 5e-7 else ""
-        table.add_row(name, price(before), price(after), Text(signed(delta, 4), style=style))
-    console.print(table)
+    console.print(repair_table(repair))
     console.print()
-    score = "Brier score" if cert.scoring == "brier" else "log loss"
+    score = _score_name(repair)
     if cert.divergence <= 1e-12:
         console.print(Text("COHERENT  nothing to repair", style="bold green"))
         return
     console.print(
         Text.assemble(
             ("DOMINATED  ", "bold green" if cert.holds else "bold red"),
-            "the repaired vector scores better in every world by at least "
-            f"{cert.min_improvement:.4f}",
+            f"the repaired vector scores better in every {'admissible ' if space.given else ''}"
+            f"world by at least {cert.min_improvement:.4f}",
         )
     )
     console.print(
@@ -231,6 +383,8 @@ def render_repair(
         f"in every world (gap {cert.gap:.0e})",
         style="dim",
     )
+    if repair.weights is not None:
+        console.print(f"  {WEIGHT_NOTE}", style="dim")
     if space.W.shape[0] > max_worlds:
         console.print(
             f"  worst world improves by {cert.min_improvement:.4f}; "
@@ -239,8 +393,10 @@ def render_repair(
         )
         return
     console.print()
-    wt = Table(box=box.SIMPLE_HEAD, pad_edge=False, show_edge=False, header_style="bold")
-    wt.add_column("World")
+    wt = simple_table()
+    if repair.weights is not None:
+        console.print("Weighted Brier score in every world", style="bold")
+    wt.add_column("World", overflow="fold")
     wt.add_column("Before", justify="right")
     wt.add_column("After", justify="right")
     wt.add_column("Improvement", justify="right")
@@ -269,3 +425,31 @@ def render_bounds(
     console.print(
         "  any value outside this interval makes the enlarged system incoherent", style="dim"
     )
+
+
+def render_bounds_table(
+    console: Console,
+    target: str,
+    rows: Sequence[tuple[str, ExtensionBounds | IncoherentForecastsError]],
+) -> None:
+    """Coherent interval of one formula for every forecast set."""
+    console.print()
+    console.print(f"Coherent range of  {target}", style="bold", markup=False)
+    table = group_table()
+    table.add_column("Lower", justify="right")
+    table.add_column("Upper", justify="right")
+    table.add_column("Width", justify="right")
+    broken = 0
+    for name, b in rows:
+        if isinstance(b, IncoherentForecastsError):
+            broken += 1
+            table.add_row(name, Text("incoherent", "red"), "", "")
+        else:
+            table.add_row(name, f"{b.lower:.4f}", f"{b.upper:.4f}", f"{b.width:.4f}")
+    console.print(table)
+    if broken:
+        console.print(
+            f"{broken} of {len(rows)} forecast sets are incoherent and imply no range; "
+            "repair them first",
+            style="dim",
+        )

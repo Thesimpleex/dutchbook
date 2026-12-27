@@ -34,7 +34,7 @@ def random_case(rng, max_formulas=6):
     return W, as_quotes(Quotes(*random_quotes(rng, W.shape[1])))
 
 
-# --- the guaranteed profit is the distance to the box ------------------------------------------
+# --- the guaranteed profit is the distance to the box ----------------------------------------
 
 
 @pytest.mark.parametrize(("stake_norm", "dist_norm"), NORMS)
@@ -115,7 +115,7 @@ def test_exclusive_outcomes_closed_form(rng):
         assert a.book.profit == pytest.approx(exclusive_outcomes_profit(bid, ask), abs=1e-9)
 
 
-# --- reduction to point forecasts --------------------------------------------------------------
+# --- reduction to point forecasts ------------------------------------------------------------
 
 
 @pytest.mark.parametrize(("stake_norm", "dist_norm"), NORMS)
@@ -148,7 +148,7 @@ def test_audit_with_point_quotes_is_identical_to_the_point_audit(rng):
         )
 
 
-# --- behaviour a trader expects ----------------------------------------------------------------
+# --- behaviour a trader expects --------------------------------------------------------------
 
 
 def test_a_spread_can_absorb_an_incoherence():
@@ -212,7 +212,7 @@ def test_bookmaker_odds_surebet():
             price_from_decimal_odds(bad)
 
 
-# --- natural extension -------------------------------------------------------------------------
+# --- natural extension -----------------------------------------------------------------------
 
 
 def test_tightest_quotes_match_vertex_enumeration(rng):
@@ -276,7 +276,7 @@ def test_extension_bounds_with_quotes(rng):
         extension_bounds(["A"], [0.5], "B", quotes=[(0.1, 0.2)])
 
 
-# --- column generation -------------------------------------------------------------------------
+# --- column generation -----------------------------------------------------------------------
 
 
 @pytest.mark.parametrize("norm", ["l1", "linf", "l2"])
@@ -296,7 +296,7 @@ def test_column_generation_with_quotes_matches_enumeration(rng, norm):
         find_dutch_book_cg(["A"], [0.5], quotes=as_quotes([(0.1, 0.2)]))
 
 
-# --- stacked programs --------------------------------------------------------------------------
+# --- stacked programs ------------------------------------------------------------------------
 
 
 @pytest.mark.parametrize("norm", ["linf", "l1"])
@@ -321,7 +321,7 @@ def test_stacked_programs_equal_separate_ones(rng, norm, monkeypatch):
         box_distances(W, lower, upper, "l2")
 
 
-# --- input validation --------------------------------------------------------------------------
+# --- input validation ------------------------------------------------------------------------
 
 
 @pytest.mark.parametrize(

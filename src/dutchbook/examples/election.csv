@@ -1,0 +1,6 @@
+id,forecast,weight
+Adams,0.48,3
+Baker,0.41,1
+Clark,0.19,1
+runoff,0.35,1
+Clark_and_runoff,0.15,1
