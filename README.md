@@ -123,9 +123,9 @@ The others use references that share no code with the package: closed forms, enu
 
 - Repair, 1,449 instances against exact enumeration: largest difference 1.6e-14
 - Profit against quotes, 1,000 instances against vertex enumeration: largest difference 1.0e-16
-- Background knowledge, 300 instances, with listed and with generated worlds: largest difference 4.8e-12
+- Background knowledge, 300 instances, with listed and with generated worlds: largest difference 3.3e-11
 - Conflicts, 500 instances: every one is incoherent and becomes coherent when any single forecast is dropped
-- 17 to 25 basic events, 100 instances with a known answer: no false Dutch book; largest error of profit and tightest quotes 1.7e-13
+- 17 to 25 basic events, 100 instances with a known answer: no false Dutch book; largest error of profit and tightest quotes 2.9e-13
 
 ## Limitations
 
@@ -133,7 +133,7 @@ The others use references that share no code with the package: closed forms, enu
 - **Knowledge is taken as true.** The guarantees hold in the worlds that the stated knowledge allows. If it turns out to be wrong, they are void.
 - **Weights change the guarantee.** A weighted repair is guaranteed in the weighted Brier score only. In 303 of 1,000 random instances the unweighted score rises in some world. Weights are not available for the log score.
 - **Quotes.** "No Dutch book" means that no bets win for sure, not that every quote is as tight as it could be. The profit counts contracts of payoff 1, not money, and ignores fees and depth.
-- **Size.** Time depends on how the events are linked. For 30 events and the 29 pairs of neighbours, `check` with quotes took about 5 seconds on a laptop; deeply nested formulas can take much longer. The largest question graphs audited had 30 events.
+- **Size.** Time depends on how the events are linked. For 30 events and the 29 pairs of neighbours, `check` with quotes took about 5 seconds on a laptop. Random audits of 21 to 30 events with background knowledge, quotes and mixed connectives took up to about half a minute; deeply nested formulas can take longer. The largest question graphs audited had 30 events.
 - **ForecastBench.** The caveat above applies to every number of that experiment, and configurations saw different rounds, so the ranking is descriptive.
 
 ## Reproducing

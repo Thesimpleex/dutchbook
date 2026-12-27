@@ -8,7 +8,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 ### Corrected
 
 Two errors of 0.1.0. The first changes published numbers, the second does not. Every other number in
-`docs/results.json` is unchanged, except for differences of up to 4e-12 (relative) in the profits of the
+`docs/results.json` is unchanged, except for absolute differences below 3e-11 in the profits of the
 question-graph experiment.
 
 - **Shares of ForecastBench tuples with a profit of at least 1%, 5% or 10%.** Forecasts are round
@@ -31,7 +31,7 @@ question-graph experiment.
   Directions are scaled before the program is solved, the returned world is evaluated by the formulas,
   and the guaranteed profit and the gap of a repair use the lower bound of the program less its
   tolerances. The published experiment on question graphs used the same program and was repeated: all
-  counts are the same and the profits agree to 4e-12.
+  counts are the same and the profits differ by less than 3e-11.
 
 ### Added
 
@@ -56,8 +56,9 @@ question-graph experiment.
 - `--out` and `--certificate` of `repair` cover quotes and weights.
 - `docs/guide.md` and `docs/forecastbench.md`; methodology sections on background knowledge, quotes,
   minimal conflicts and weights.
-- Notes on standard error, and under `notes` in the JSON output, for event names that look misspelt or
-  are missing from the `[atoms]` table. A misspelt name is a new event and can hide a conflict.
+- Notes on standard error, and under `notes` in the JSON output, for event names that look misspelt,
+  differ from another one in upper and lower case only, or are missing from the `[atoms]` table. A
+  misspelt name is a new event and can hide a conflict.
 - Small profits are printed with two significant digits instead of 0.000, with a remark when the
   conflict is within the rounding of the inputs.
 - The section `extensions` of `docs/results.json` with the validation of the new features, and
@@ -80,6 +81,8 @@ question-graph experiment.
 - `repair` reports "IMPROVED" instead of "DOMINATED" when the repaired forecasts score better, and the
   terms "basic event" and "integer program" replace "atom" and "MILP" in all output.
 - `--stake` has to be positive and `--width` at least 40.
+- `forecastbench` says what it downloads and from where before it starts, and without a connection it
+  names the option that uses the copy on disk.
 - Figures, HTML report and terminal pictures use one style. The chart of incoherence by model shows
   bars from zero instead of connected dots.
 - Audits of many forecast sets solve their linear programs in stacks. For 2,000 sets of 6 forecasts
@@ -89,8 +92,8 @@ question-graph experiment.
 ### Fixed
 
 - A row such as `rain,0,7` in a comma-separated file, a decimal comma, was read as the forecast 0
-  without a message, and the audit could report "coherent". A row with more values than the header has
-  columns is now an error that names the line, and so is a column name that appears twice.
+  without a message, and the audit could report "coherent". A row with more cells than the header is
+  now an error that names the line, and so is a column name that appears twice.
 - `repair` said "nothing to repair" for conflicts below a change of about 1e-6 in a single forecast,
   although `audit` reported them.
 - The HTML report described a Dutch book as losing bets, and with `--stake 100` it stated the stake as

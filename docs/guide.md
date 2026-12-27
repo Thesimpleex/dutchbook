@@ -34,7 +34,7 @@ An event name is one word (`rain`, `GDP_growth`). A name that is not a formula i
 - `&` and, `|` or, `~` not, `->` implies, `<->` if and only if (also `¬ ∧ ∨ → ↔`, `=>`, `<=>` and the words `not and or implies iff`),
 - `exactly_one(A, B, C)` and `at_most_one(A, B, C)`.
 
-Every new name is a new event, so a misspelt one can hide a conflict. The commands print a note when a name resembles another one, or is missing from the `[atoms]` table described below.
+Every new name is a new event, so a misspelt one can hide a conflict. The commands print a note when a name resembles another one or differs from it in upper and lower case only, and when it is missing from the `[atoms]` table described below. Two events that each have a forecast of their own are taken as different.
 
 Values are `0.7` or `70%`. A shell needs quotation marks around each item, because `&`, `|` and `>` have a meaning of their own there.
 
@@ -48,7 +48,7 @@ The forecasts are a table with one row per forecast, separated by comma, semicol
 - `weight`: confidence in the forecast, used by `repair`
 - `group`: name of the forecast set, if the file holds several
 
-Decimals need a point: a row with more values than the header has columns, as `rain,0,7` has, is an error.
+Decimals need a point: a row with more cells than the header, as `rain,0,7` has, is an error.
 
 The events file maps every id to a formula and may describe the basic events in the table `[atoms]`. If it describes some, names missing there are pointed out:
 
@@ -119,12 +119,14 @@ The verdict for quotes is `NO DUTCH BOOK` when some coherent forecast fits insid
 
 `--json` prints one JSON document and nothing else to standard output; `--json FILE` writes it to a file and keeps the normal output. For `audit` and `check` every entry of `groups` has
 
-- `coherent`, `guaranteed_profit`, `stake_norm`, `distances` (`linf`, `l1`, `l2`). For quotes `coherent` means that no Dutch book exists, not that every quote is as tight as possible
+- `coherent`, `guaranteed_profit`, `stake_norm`, `distances` (`linf`, `l1`, `l2`; above 16 basic events only `l2` and the one that equals the profit). For quotes `coherent` means that no Dutch book exists, not that every quote is as tight as possible
 - `forecasts` by id, and `quotes` with `bid` and `ask` if a spread was given (`null` for a missing side)
 - `conflict` with `ids` and `profit_per_unit_stake`
 - `orders` with `side`, `price` and `stake`, and `payoffs` per world; `all_worlds_listed` is false when these are only the generated ones
 
 The document also has `notes`, the remarks on event names that are printed to standard error. `check` adds `repaired`, or for quotes `coherent_quotes` (the tightest quotes) and `widening`. `repair`, `bounds` and `forecastbench` follow the same pattern.
+
+For `repair` two fields state the improvement of the score. `guaranteed_improvement` is the divergence between repaired and given forecasts, by which the score improves in every world if the repair is exact. `min_improvement` is the figure to rely on: the smallest improvement over all worlds, or, when worlds are generated, the divergence less `duality_gap`, the most by which the repair can miss the exact one.
 
 ## Python
 
@@ -160,4 +162,4 @@ Linda: profit 0.100
 - `audit`, `repair`, `extension_bounds`, `find_dutch_book_cg` and the conditional functions take `given=[...]`; `audit` and `extension_bounds` take `quotes=[...]`.
 - `minimal_conflict` returns the positions of the conflicting forecasts, `coherent_quotes` the tightest quotes, for any number of events.
 - Conditional events are written `"B given A"`; `check_conditional_coherence` and `find_conditional_dutch_book` take them.
-- Formula sets over more than 16 basic events are handled by column generation automatically (`method="auto"`). `extension_bounds` always lists the worlds and stops at 22.
+- Formula sets over more than 16 basic events are handled by column generation automatically (`method="auto"`); `extension_bounds` and `coherent_quotes` generate worlds as well when there are too many to list.
