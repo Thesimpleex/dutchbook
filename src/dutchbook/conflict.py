@@ -20,6 +20,7 @@ from dataclasses import dataclass
 
 import numpy as np
 
+from dutchbook.audit import ENUMERATION_ATOMS
 from dutchbook.batch import box_distances
 from dutchbook.coherence import DEFAULT_TOL, check_forecasts
 from dutchbook.logic import (
@@ -31,8 +32,6 @@ from dutchbook.logic import (
 )
 from dutchbook.oracle import MilpOracle, find_dutch_book_cg
 from dutchbook.quotes import QuoteLike, Quotes, as_quotes
-
-ENUMERATION_ATOMS = 16
 
 
 @dataclass(frozen=True)

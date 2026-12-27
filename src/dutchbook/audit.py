@@ -97,7 +97,8 @@ class Repair:
     """Coherentized forecasts with their accuracy-dominance certificate.
 
     With ``weights`` the projection minimises the weighted squared distance and the
-    certificate refers to the weighted Brier score.
+    certificate refers to the weighted Brier score. ``exhaustive`` is false when only some
+    worlds were generated: ``space`` and the scores in ``certificate`` then cover those.
     """
 
     space: WorldSpace
@@ -108,6 +109,18 @@ class Repair:
     projection: Projection
     certificate: DominanceCertificate
     weights: np.ndarray | None = None
+    exhaustive: bool = True
+
+    @property
+    def guaranteed_improvement(self) -> float:
+        """Improvement of the score that no world falls below.
+
+        ``divergence - gap`` always holds; the smallest improvement counts when it is computed
+        over all worlds.
+        """
+        c = self.certificate
+        by_gap = c.divergence - c.gap
+        return max(c.min_improvement, by_gap) if self.exhaustive else by_gap
 
 
 def _names(fs: Sequence[Formula], labels: Sequence[str] | None) -> tuple[str, ...]:
@@ -236,7 +249,7 @@ def repair(
         space = _generated_space(oracle, proj.vertices)
     scoring: Literal["brier", "log"] = "brier" if divergence == "brier" else "log"
     cert = dominance_certificate(space.W, proj.q, proj.point, scoring, proj.gap, tol, w)
-    return Repair(space, names, q, proj.point, divergence, proj, cert, w)
+    return Repair(space, names, q, proj.point, divergence, proj, cert, w, not generated)
 
 
 def _generated_space(oracle: MilpOracle, vertices: np.ndarray) -> WorldSpace:
@@ -277,29 +290,29 @@ def _audit_cg(
     oracle = MilpOracle(fs, atoms, known)
     proj, diff = _nearest(oracle, q, box)
     dist = float(np.linalg.norm(diff))
-    if stake_norm == "l2":
-        # margin >= -gap/2 in every world (Frank-Wolfe gap of the squared distance)
-        profit = max(dist - proj.gap / (2.0 * dist), 0.0) if dist > tol else 0.0
-        if profit <= tol:
-            book = DutchBook(
-                np.zeros(len(fs)), np.zeros(len(proj.vertices)), 0.0, "l2", proj.weights, True
-            )
-        elif box is not None:
-            book = quote_book(proj.vertices, box, diff / dist, "l2", proj.weights, tol)
+    # whether a book exists does not depend on the bound on the stakes: the linear program decides
+    norm: StakeNorm = "l1" if stake_norm == "l2" else stake_norm
+    cg = find_dutch_book_cg(fs, q if box is None else None, norm, tol, oracle=oracle, quotes=box)
+    space = WorldSpace(tuple(fs), oracle.atoms, cg.worlds, cg.assignments, oracle.given)
+    distances = {"linf" if norm == "l1" else "l1": cg.upper_bound, "l2": dist}
+    book = cg.book
+    if stake_norm == "l2" and book.coherent:
+        book = replace(book, stake_norm="l2")
+    elif stake_norm == "l2":
+        # no world pays less than dist - gap / (2 dist) (Frank-Wolfe gap of the squared distance)
+        profit = dist - proj.gap / (2.0 * dist)
+        if profit <= book.profit:  # stakes with ‖s‖₁ ≤ 1 also satisfy ‖s‖₂ ≤ 1
+            book = replace(book, stake_norm="l2")
+            return Audit(space, names, q, book, distances, exhaustive=False, quotes=box)
+        space = _generated_space(oracle, proj.vertices)
+        if box is not None:
+            book = quote_book(proj.vertices, box, diff / dist, "l2", proj.weights, 0.0)
             book = replace(book, profit=profit)
         else:
             stakes = diff / dist
             payoffs = (proj.vertices - q) @ stakes
             book = DutchBook(stakes, payoffs, profit, "l2", proj.weights, False)
-        space = _generated_space(oracle, proj.vertices)
-        return Audit(space, names, q, book, {"l2": dist}, exhaustive=False, quotes=box)
-    cg = find_dutch_book_cg(
-        fs, q if box is None else None, stake_norm, tol, oracle=oracle, quotes=box
-    )
-    space = WorldSpace(tuple(fs), oracle.atoms, cg.worlds, cg.assignments, oracle.given)
-    key = "linf" if stake_norm == "l1" else "l1"
-    distances = {key: cg.book.profit, "l2": dist}
-    return Audit(space, names, q, cg.book, distances, exhaustive=False, quotes=box)
+    return Audit(space, names, q, book, distances, exhaustive=False, quotes=box)
 
 
 def _nearest(

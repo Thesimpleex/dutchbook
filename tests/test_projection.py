@@ -2,7 +2,7 @@ import itertools
 
 import numpy as np
 import pytest
-from hypothesis import given, settings
+from hypothesis import example, given, settings
 from hypothesis import strategies as st
 from scipy.optimize import minimize, minimize_scalar
 
@@ -251,6 +251,7 @@ def test_projection_input_validation():
 
 @settings(max_examples=40, deadline=None)
 @given(st.integers(0, 2**32 - 1))
+@example(271)
 def test_property_projection_invariances(seed):
     rng = np.random.default_rng(seed)
     W = random_truth_matrix(rng, 3, 5)
@@ -263,7 +264,7 @@ def test_property_projection_invariances(seed):
     flipped = euclidean_projection(1 - W, 1 - q).point
     np.testing.assert_allclose(flipped, 1 - base, atol=1e-9)
     # a coherent input is unchanged
-    coherent = W.T @ rng.dirichlet(np.ones(W.shape[0]))
+    coherent = np.clip(W.T @ rng.dirichlet(np.ones(W.shape[0])), 0, 1)  # 1 + 2e-16 is possible
     np.testing.assert_allclose(euclidean_projection(W, coherent).point, coherent, atol=1e-9)
     # projection is non-expansive (it projects onto a convex set)
     q2 = rng.random(5)

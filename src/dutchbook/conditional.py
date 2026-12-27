@@ -115,7 +115,7 @@ class _Setup:
         for e, worlds in zip(self.events, self.H.sum(axis=0), strict=True):
             if worlds == 0:
                 raise ValueError(
-                    f"the condition of '{e}' is false in every admissible world, so this "
+                    f"the condition of '{e}' is false in every possible world, so this "
                     "conditional forecast is undefined; remove it"
                 )
         self.A = self.H * (self.E - self.q)

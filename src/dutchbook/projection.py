@@ -39,7 +39,11 @@ __all__ = [
 
 
 class VertexOracle(Protocol):
-    """Linear minimisation oracle: a vertex of the polytope minimising ``<direction, v>``."""
+    """Linear minimisation oracle: a vertex of the polytope minimising ``<direction, v>``.
+
+    An oracle that cannot promise an exact minimiser offers a method ``minimum`` that returns
+    the vertex, anything, and a lower bound of ``<direction, v>``; the gaps below account for it.
+    """
 
     def __call__(self, direction: np.ndarray) -> np.ndarray: ...
 
@@ -104,6 +108,15 @@ def _as_oracle(source: np.ndarray | VertexOracle) -> VertexOracle:
     if callable(source):
         return source
     return EnumeratedVertices(np.asarray(source, dtype=float))
+
+
+def _reply(oracle: VertexOracle, direction: np.ndarray) -> tuple[np.ndarray, float]:
+    """Vertex for a direction, and how far its value may lie above the true minimum."""
+    minimum = getattr(oracle, "minimum", None)
+    if minimum is None:
+        return np.asarray(oracle(direction), dtype=float), 0.0
+    vertex, _, bound = minimum(direction)
+    return vertex, max(float(direction @ vertex) - bound, 0.0)
 
 
 def _check_q(q: np.ndarray) -> np.ndarray:
@@ -181,37 +194,52 @@ def euclidean_projection(
 
     w = check_weights(weights, m)
     if w is None:
-        A, lam, gap, it = _min_norm_point(lambda x: oracle(x) - q, -q, tol, limit)
+
+        def shifted(x: np.ndarray) -> tuple[np.ndarray, float]:
+            v, slack = _reply(oracle, x)
+            return v - q, slack
+
+        A, lam, gap, it = _min_norm_point(shifted, -q, tol, limit)
         x = lam @ A
         return Projection(np.clip(q + x, 0.0, 1.0), q, A + q, lam, max(gap, 0.0), it)
     # scaled coordinates x_j = sqrt(w_j) (p_j - q_j); weights are normalised to at most one
     top = float(w.max())
     root = np.sqrt(w / top)
     tol = tol * max(float(w.min()) / top, 1e-3)  # light coordinates must converge as well
-    A, lam, gap, it = _min_norm_point(lambda x: root * (oracle(root * x) - q), -q, tol, limit)
+
+    def weighted(x: np.ndarray) -> tuple[np.ndarray, float]:
+        v, slack = _reply(oracle, root * x)
+        return root * (v - q), slack
+
+    A, lam, gap, it = _min_norm_point(weighted, -q, tol, limit)
     vertices = np.rint(A / root + q)
     point = np.clip(lam @ vertices, 0.0, 1.0)
     return Projection(point, q, vertices, lam, max(gap, 0.0) * top, it, w)
 
 
 def _min_norm_point(
-    lmo: Callable[[np.ndarray], np.ndarray], start: np.ndarray, tol: float, limit: int
+    lmo: Callable[[np.ndarray], tuple[np.ndarray, float]],
+    start: np.ndarray,
+    tol: float,
+    limit: int,
 ) -> tuple[np.ndarray, np.ndarray, float, int]:
     """Wolfe's algorithm for the minimum-norm point of a polytope.
 
-    ``lmo(x)`` returns a vertex minimising ``<x, v>``; the first one is taken in direction
-    ``start``. Returns the corral (rows), its convex weights, the gap and the oracle calls.
+    ``lmo(x)`` returns a vertex minimising ``<x, v>`` and the possible error of that minimum; the
+    first one is taken in direction ``start``. Returns the corral (rows), its convex weights,
+    the gap (which includes the error of the last call) and the oracle calls.
     """
-    A = np.asarray(lmo(start), dtype=float)[None, :]
+    A = lmo(start)[0][None, :]
     lam = np.ones(1)
     gap = np.inf
     it = 1
     while it <= limit:
         x = lam @ A
-        p = np.asarray(lmo(x), dtype=float)
+        p, slack = lmo(x)
         it += 1
-        gap = 2.0 * float(x @ x - x @ p)
-        if gap <= tol:
+        found = 2.0 * float(x @ x - x @ p)
+        gap = found + 2.0 * slack
+        if found <= tol:
             break
         if (np.abs(A - p).max(axis=1) == 0.0).any():
             break
@@ -254,12 +282,12 @@ def box_gap(
     m = lower.size
     seen: dict[bytes, tuple[np.ndarray, np.ndarray]] = {}
 
-    def lmo(x: np.ndarray) -> np.ndarray:
-        v = np.asarray(oracle(x), dtype=float)
+    def lmo(x: np.ndarray) -> tuple[np.ndarray, float]:
+        v, slack = _reply(oracle, x)
         y = np.where(x > 0, upper, lower)
         d = v - y
         seen[d.tobytes()] = (v, y)
-        return d
+        return d, slack
 
     limit = max_iter if max_iter is not None else 200 * (m + 10)
     A, lam, gap, it = _min_norm_point(lmo, -(lower + upper) / 2.0, tol, limit)
@@ -334,9 +362,9 @@ def kl_projection(
     for _ in range(max_iter):
         it += 1
         g = _kl_grad(p, q, free)
-        s = np.asarray(oracle(g), dtype=float)
+        s, slack = _reply(oracle, g)
         gap_fw = float(g @ (p - s))
-        gap = gap_fw
+        gap = gap_fw + slack
         if gap_fw <= tol:
             break
         scores = V @ g

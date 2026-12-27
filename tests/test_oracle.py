@@ -11,6 +11,7 @@ from dutchbook import (
     find_dutch_book,
     find_dutch_book_cg,
     kl_projection,
+    parse,
     repair,
     world_space,
 )
@@ -113,7 +114,7 @@ def test_audit_auto_switches_beyond_enumeration():
     n = 26
     fs = [f"x{i}" for i in range(n)] + ["x0 & x1", "x1 & x2"]
     q = np.concatenate([np.full(n, 0.5), [0.9, 0.1]])
-    a = audit(fs, q)  # 26 atoms: cannot be enumerated, handled by column generation
+    a = audit(fs, q)  # 26 basic events: cannot be enumerated, handled by column generation
     assert not a.exhaustive
     # P(x0 & x1) = 0.9 > P(x1) = 0.5: sure loss of at least 0.2 / 2 by the Fréchet bound
     assert a.book.profit >= 0.2 - 1e-9
@@ -170,7 +171,7 @@ def test_pricing_oracle_regression_for_a_presolve_failure():
     """On this instance (24 atoms, 145 formulas, from a ForecastBench question tree) the
     bundled HiGHS with presolve returned -0.25 flagged optimal; the true minimum is -0.375."""
     path = Path(__file__).parent / "data" / "milp_presolve_regression.json"
-    data = json.loads(path.read_text())
+    data = json.loads(path.read_text(encoding="utf-8"))
     direction = np.array(data["direction"])
     oracle = MilpOracle(data["formulas"])
     vertex = oracle(direction)
@@ -179,3 +180,64 @@ def test_pricing_oracle_regression_for_a_presolve_failure():
     n = len(data["formulas"])
     assert np.count_nonzero(direction) == 8
     assert vertex.shape == (n,)
+
+
+# --- solver tolerances -----------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("size", [1.0, 1e-3, 1e-6, 1e-9, 1e4])
+def test_oracle_does_not_lose_small_directions(rng, size):
+    """HiGHS accepts a world within 1e-6 of the best one, whatever the size of the direction."""
+    atoms = [f"x{i}" for i in range(6)]
+    for _ in range(10):
+        fs = random_formulas(rng, atoms, 8)
+        W, oracle = world_space(fs, atoms).W, MilpOracle(fs, atoms)
+        direction = size * rng.normal(size=8) * 10.0 ** rng.uniform(-4, 0, 8)
+        vertex, assignment, bound = oracle.minimum(direction)
+        best, top = float((W @ direction).min()), float(np.abs(direction).max())
+        assert direction @ vertex == pytest.approx(best, abs=1e-12 * top)
+        assert bound <= best + 1e-15 * top  # a bound for every world, and a tight one
+        assert bound >= best - 1e-10 * top
+        values = dict(zip(atoms, assignment, strict=True))
+        assert [float(parse(f).evaluate(values)) for f in fs] == vertex.tolist()
+
+
+def test_independent_events_admit_no_euclidean_book():
+    """Reported as incoherent before 0.2.0: the oracle missed worlds near the solution."""
+    q = [0.27, 0.04, 0.02, 0.81, 0.91, 0.61, 0.73, 0.54, 0.94, 0.82, 0.0, 0.86]
+    q += [0.03, 0.73, 0.18, 0.86, 0.54, 0.3, 0.42, 0.03, 0.12, 0.67, 0.65, 0.62]
+    names = [f"x{i}" for i in range(24)]
+    a = audit(names, q, stake_norm="l2")
+    assert a.coherent
+    assert a.book.stake_norm == "l2"
+    assert not a.book.stakes.any()
+    rng = np.random.default_rng(0)
+    for _ in range(10):
+        k = int(rng.integers(17, 26))
+        assert audit(names[:k] + ["x24"] * (k == 25), rng.random(k), stake_norm="l2").coherent
+
+
+def test_a_large_weight_does_not_move_coherent_forecasts(rng):
+    r = repair(["B", "A"], [0.35, 0.42], weights=[1, 1e5], method="column-generation")
+    np.testing.assert_allclose(r.repaired, [0.35, 0.42], atol=1e-9)
+    names = [f"x{i}" for i in range(17)]
+    q = np.round(rng.random(17), 2)
+    r = repair(names, q, weights=10.0 ** rng.uniform(0, 5, 17))
+    np.testing.assert_allclose(r.repaired, q, atol=1e-9)
+    assert not r.exhaustive
+
+
+def test_certified_euclidean_profit_holds_in_every_world(rng):
+    atoms = [f"x{i}" for i in range(7)]
+    for _ in range(8):
+        fs = random_formulas(rng, atoms, 8)
+        W, q = world_space(fs, atoms).W, rng.random(8)
+        for norm in ("l1", "linf", "l2"):
+            a = audit(fs, q, stake_norm=norm, method="column-generation")
+            worst = float(((W - q) @ a.book.stakes).min())
+            assert a.book.profit <= worst + 1e-14
+            assert a.book.profit == pytest.approx(max(worst, 0.0), abs=1e-9)
+            assert a.coherent is audit(fs, q, stake_norm=norm).coherent
+        r = repair(fs, q, method="column-generation")
+        gain = ((W - q) ** 2).sum(1) - ((W - r.repaired) ** 2).sum(1)
+        assert r.guaranteed_improvement <= gain.min() + 1e-14

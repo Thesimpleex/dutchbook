@@ -6,11 +6,18 @@ mixed-integer program: binary variables for the atoms and for every subformula, 
 the usual linear encodings of the connectives. It serves two purposes:
 
 * :func:`find_dutch_book_cg` grows a restricted master LP world by world. With stakes ``s``
-  from the master, the oracle returns the world with the smallest payoff ``s·(v_w - q)``.
-  That payoff is a rigorous *lower* bound on the guaranteed profit (``s`` is feasible for
-  the full problem), the master value is an *upper* bound, and the loop stops when they meet.
+  from the master, the oracle returns a world with the smallest payoff ``s·(v_w - q)`` and a
+  bound below which no payoff falls. That bound is a *lower* bound on the guaranteed profit
+  (``s`` is feasible for the full problem), the master value is an *upper* bound, and the loop
+  stops when they meet.
 * :class:`MilpOracle` can be passed to :func:`dutchbook.projection.euclidean_projection` and
   :func:`dutchbook.projection.kl_projection` in place of a vertex matrix.
+
+The solver works with absolute tolerances: it may stop at a world whose value is up to 1e-6 above
+the smallest one, and it then reports that value as its bound. A direction with small entries
+would be lost in them. Every direction is therefore scaled to a largest entry of ``SCALE``, the
+returned world is evaluated by the formulas themselves, and the solver's tolerances are taken
+off its bound (:meth:`MilpOracle.minimum`).
 
 Background knowledge enters as linear constraints of the MILP: the oracle then returns only
 admissible worlds, and everything built on it refers to those worlds.
@@ -20,6 +27,7 @@ from __future__ import annotations
 
 from collections.abc import Sequence
 from dataclasses import dataclass
+from typing import Protocol
 
 import numpy as np
 
@@ -49,6 +57,11 @@ from dutchbook.logic import (
     drop_redundant,
 )
 from dutchbook.quotes import Quotes, as_quotes, find_quote_book, quote_payoffs, trade_prices
+
+SCALE = 1e6
+"""Largest objective coefficient passed to the solver."""
+ABS_GAP, DUAL_TOL = 1e-6, 1e-7
+"""Defaults of HiGHS: absolute optimality gap, and dual infeasibility allowed per variable."""
 
 
 class MilpOracle:
@@ -199,19 +212,39 @@ class MilpOracle:
         question graphs (see ``tests/test_oracle.py``), and a pricing oracle that misses
         a world would break the certified bounds.
         """
+        return self.minimum(direction)[:2]
+
+    def minimum(self, direction: np.ndarray) -> tuple[np.ndarray, np.ndarray, float]:
+        """As :meth:`solve`, with a lower bound of ``<direction, v>`` over *all* worlds.
+
+        The bound is the dual bound of the solver less what its tolerances allow it to be off:
+        about ``1e-11`` times the largest entry of ``direction``. It relies on the solver
+        keeping its tolerances, not on the returned world being optimal.
+        """
         direction = np.asarray(direction, dtype=float)
         if direction.shape != (len(self.formulas),):
             raise ValueError(f"direction must have {len(self.formulas)} entries")
-        x = self._minimise(direction, explain=True)
-        return x[self.output], x[: len(self.atoms)].astype(bool)
+        x, bound = self._minimise(direction, explain=True)
+        assignment = x[: len(self.atoms)].astype(bool)
+        values = dict(zip(self.atoms, assignment, strict=True))
+        if not all(f.evaluate(values) for f in self.given):
+            raise RuntimeError(
+                "the integer program returned a world that violates the background knowledge"
+            )
+        vertex = np.array([float(f.evaluate(values)) for f in self.formulas])
+        return vertex, assignment, min(bound, float(direction @ vertex))
 
-    def _minimise(self, direction: np.ndarray | None, explain: bool = False) -> np.ndarray:
-        """Optimal 0/1 values of all variables (atoms and subformulas)."""
+    def _minimise(
+        self, direction: np.ndarray | None, explain: bool = False
+    ) -> tuple[np.ndarray, float]:
+        """0/1 values of all variables (atoms and subformulas), and the bound of ``minimum``."""
         from scipy.optimize import Bounds, LinearConstraint, milp
 
         c = np.zeros(self._n)
+        top = 0.0 if direction is None else float(np.abs(direction).max(initial=0.0))
+        scale = SCALE / top if top > 0 else 1.0
         if direction is not None:
-            np.add.at(c, self.output, direction)
+            np.add.at(c, self.output, direction * scale)
         res = milp(
             c,
             constraints=LinearConstraint(self._A, self._lo, self._hi),
@@ -222,20 +255,30 @@ class MilpOracle:
         if res.status == INFEASIBLE and self.given:
             raise self._infeasible() if explain else ContradictoryKnowledgeError(self.given)
         if not res.success:
-            raise RuntimeError(f"pricing MILP failed: {res.message}")
-        return np.asarray(np.rint(res.x))
+            raise RuntimeError(f"the integer program failed: {res.message}")
+        return np.rint(res.x), (res.mip_dual_bound - ABS_GAP - self._n * DUAL_TOL) / scale
 
     def __call__(self, direction: np.ndarray) -> np.ndarray:
         return self.solve(direction)[0]
+
+
+class WorldOracle(Protocol):
+    """Anything that finds the world with the smallest ``<direction, v>``."""
+
+    atoms: tuple[str, ...]
+
+    def minimum(self, direction: np.ndarray) -> tuple[np.ndarray, np.ndarray, float]:
+        """Truth vector and atom assignment of a world, and a lower bound over all worlds."""
+        ...
 
 
 @dataclass(frozen=True)
 class ColumnGeneration:
     """Outcome of :func:`find_dutch_book_cg`.
 
-    ``book.profit`` is the certified lower bound (guaranteed in *every* world, verified by
-    the pricing MILP); ``upper_bound`` is the value of the final restricted master. The
-    payoffs in ``book`` refer to the generated ``worlds`` only.
+    ``book.profit`` is the lower bound: no world pays less, by the bound of the pricing MILP
+    (:meth:`MilpOracle.minimum`). ``upper_bound`` is the value of the final restricted master.
+    The payoffs in ``book`` refer to the generated ``worlds`` only.
     """
 
     book: DutchBook
@@ -254,7 +297,7 @@ def find_dutch_book_cg(
     stake_norm: StakeNorm = "l1",
     tol: float = DEFAULT_TOL,
     max_iter: int = 2000,
-    oracle: MilpOracle | None = None,
+    oracle: WorldOracle | None = None,
     extreme_seeds: bool = False,
     given: Sequence[Formula | str] | Formula | str | None = None,
     quotes: Quotes | None = None,
@@ -302,10 +345,10 @@ def find_dutch_book_cg(
     if extreme_seeds:
         for j in range(m):
             for sign in (1.0, -1.0):
-                add(*oracle.solve(sign * eye[j]))
+                add(*oracle.minimum(sign * eye[j])[:2])
     else:
         for direction in (np.zeros(m), np.ones(m), -np.ones(m)):
-            add(*oracle.solve(direction))
+            add(*oracle.minimum(direction)[:2])
     lower, upper = 0.0, np.inf
     best_book: DutchBook | None = None
     best_stakes = np.zeros(m)
@@ -319,8 +362,8 @@ def find_dutch_book_cg(
         if book.coherent:
             lower, best_stakes, best_book, converged = 0.0, book.stakes, book, True
             break
-        vertex, assignment = oracle.solve(book.stakes)
-        worst = float(net(vertex[None, :], book.stakes)[0])
+        vertex, assignment, bound = oracle.minimum(book.stakes)
+        worst = float(net(vertex[None, :], book.stakes)[0] - (book.stakes @ vertex - bound))
         if worst > lower:
             lower, best_stakes, best_book = worst, book.stakes, book
         if upper - worst <= tol:
