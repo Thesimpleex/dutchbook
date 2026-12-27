@@ -7,6 +7,21 @@ $W\in\{0,1\}^{k\times m}$ with $W_{wj}=1$ iff $\varphi_j$ is true in world $w$. 
 quotes probabilities $q\in[0,1]^m$; $q_j$ is the price of a contract that pays $1$ if
 $\varphi_j$ is true. $\Delta$ is the probability simplex over worlds.
 
+Four results carry the package.
+
+- **Dutch book theorem (de Finetti 1937).** Whoever is willing to buy or sell a one-unit bet
+  on $\varphi_j$ at the price $q_j$ is exposed to a guaranteed loss exactly when the prices are
+  not those of a probability measure. The proof is the separating hyperplane theorem.
+- **Accuracy dominance (Joyce 1998; Predd et al. 2009).** A second route to the same
+  conclusion without bets: for incoherent forecasts there is a coherent forecast that is closer
+  to the truth in every possible world. The Euclidean projection is one.
+- **Fundamental theorem of prevision (de Finetti 1974).** Coherent probabilities for some events
+  constrain, without determining, the probability of others; the admissible values form an
+  interval found by two linear programs.
+- **Finance.** Replace bets at a forecaster's prices by positions at quoted prices: the Dutch
+  book is a static arbitrage, the coherent polytope is the no-arbitrage price set, and the
+  profit per unit of total stake is the size of the arbitrage.
+
 ## 1. Coherence and Dutch books
 
 The **coherent polytope** is the set of probabilities that some probability measure over the
@@ -145,6 +160,15 @@ $\text{margin}\ge-\mathrm{gap}-10^{-9}$ in every distinct world; on enumerated p
 check covers all worlds, and with column generation the statement holds for all worlds by the
 same inequality because the gap is computed against the MILP oracle.
 
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="figures/geometry-of-dominance-dark.png">
+  <img alt="Forecasts of A and not A: the repaired forecast (0.5, 0.5) lies in the area that is closer to both worlds than (0.9, 0.9)" src="figures/geometry-of-dominance-light.png" width="560">
+</picture>
+
+*The picture for $A$ and $\neg A$. The two squares are the worlds, the black segment is the
+coherent set, and the red area contains the forecasts closer than $q=(0.9,0.9)$ to both worlds.
+The projection $(0.5,0.5)$ lies in it.*
+
 **The guarantee concerns the whole vector.** It does not say that every sub-block improves.
 Example: $q=(0.9,0.9)$ for the formulas $A,\neg A$ projects to $(0.5,0.5)$. The total Brier
 score falls from $0.82$ to $0.50$ if $A$ is true, but the first coordinate alone worsens from
@@ -165,7 +189,136 @@ linear programs. Examples checked in the tests:
 - Fréchet bounds. $\max(0,a+b-1)\le P(A\wedge B)\le\min(a,b)$ and
   $\max(a,b)\le P(A\vee B)\le\min(1,a+b)$.
 
-## 4. Column generation for many atoms
+### Conditional forecasts
+
+A forecast $q_j$ for "$E_j$ given $H_j$" prices a bet that pays $\mathbb 1[E_j]-q_j$ if $H_j$ happens and
+is called off otherwise. Coherence is checked by the sequence of linear programs of Coletti and
+Scozzafava and of Gilio: find a probability measure under which every bet is fair; if none exists the
+bets form a Dutch book; otherwise repeat with the bets whose condition has probability zero under
+every such measure. The tolerance `tol` matters when conditions have a tiny probability. A condition
+that background knowledge or logic excludes is an error, because the conditional probability is then
+undefined.
+
+## 4. Background knowledge
+
+Statements that hold for certain ("exactly one candidate wins", "the title implies the final")
+restrict the worlds. Let $K$ be the set of statements and $W^K$ the rows of $W$ that belong to
+worlds in which all of them are true. The coherent set becomes
+
+$$
+C_K=\operatorname{conv}\{W^K_{w\cdot}\}\subseteq C ,
+$$
+
+and every result of sections 1 to 3 holds with $C_K$ in place of $C$, because the proofs use
+only that the coherent set is the convex hull of finitely many truth vectors. In particular
+
+- a Dutch book wins in every *admissible* world, and forecasts that are coherent without $K$
+  can be incoherent with it;
+- the repaired forecasts are better **in every admissible world, and only there**. In an
+  excluded world the score can get worse. Example: $q=(0.6,0.4)$ for $A,B$ with the knowledge
+  $A\rightarrow B$ is repaired to $(0.5,0.5)$. The Brier score falls from $0.52$ to $0.50$ in the
+  admissible worlds $AB$ and $\neg A\neg B$ and from $0.72$ to $0.50$ in $\neg A B$, but rises
+  from $0.32$ to $0.50$ in the excluded world $A\neg B$. If the knowledge is wrong, the guarantee
+  is void.
+
+If no world satisfies $K$, there is no coherent forecast at all. This is reported as an error
+together with an irreducible contradictory subset of the statements, found by the deletion
+filter of section 6.
+
+With enumeration the excluded rows are dropped. In the integer program of section 8 every
+statement is fixed to true, and "exactly one" and "at most one" become the linear constraints
+$\sum_i y_i=1$ and $\sum_i y_i\le1$. The same oracle serves column generation and the projections,
+so knowledge works in all three.
+
+## 5. Quotes with a bid and an ask
+
+Let every event have a bid $b_j$ and an ask $a_j$ with $0\le b_j\le a_j\le1$. The bettor buys
+$u_j\ge0$ contracts at the ask and sells $v_j\ge0$ at the bid. A missing bid is equivalent to
+$b_j=0$ and a missing ask to $a_j=1$, since selling at 0 or buying at 1 never gains anything. The
+payoff in world $w$ is
+
+$$
+\pi_w(u,v)=\sum_j u_j\,(W_{wj}-a_j)+v_j\,(b_j-W_{wj}) .
+$$
+
+**Theorem.** The largest guaranteed profit per unit of total stake is
+
+$$
+V=\max_{\substack{u,v\ge0\\ \sum_j(u_j+v_j)\le1}}\ \min_w\ \pi_w(u,v)
+=\min_{p\in C}\ \max_j\ \max(b_j-p_j,\ p_j-a_j,\ 0) .
+$$
+
+*Proof.* The payoff is affine in the row $W_{w\cdot}$, so the minimum over worlds equals the
+minimum of $f(u,v,p)=\sum_j u_j(p_j-a_j)+v_j(b_j-p_j)$ over $p\in C$. For fixed $p$ the function $f$
+is linear in $(u,v)$, for fixed $(u,v)$ it is affine in $p$, and both sets are convex and compact,
+so maximum and minimum can be exchanged. For fixed $p$ a linear function on
+$\{u,v\ge0,\ \sum(u+v)\le1\}$ attains its maximum at the origin or at a unit vector, which gives
+$\max_j\max(p_j-a_j,\ b_j-p_j,\ 0)$. $\square$
+
+`audit` solves the left-hand side as a linear program in $(u,v)$ and the right-hand side as one in
+$\lambda$. Three consequences:
+
+- **No sure profit.** $V=0$ exactly when $C$ meets the box $B=\prod_j[b_j,a_j]$, that is, when some
+  coherent forecast respects all quotes. Walley (1991) calls this *avoiding sure loss*. The
+  verdict "coherent" for quotes has this meaning.
+- **Point forecasts.** For $a=b=q$ the right-hand side is $\min_{p\in C}\|p-q\|_\infty$, the result of
+  section 1. The package returns the identical number in that case.
+- **Widening.** Replacing every quote by $[b_j-t,\,a_j+t]$ reduces the profit to $\max(V-t,0)$. So
+  $V$ is also the smallest uniform widening that removes the Dutch book.
+
+The other stake norms work the same way: $V$ is the distance from $C$ to $B$ in the dual norm.
+
+**Tightest coherent quotes.** If $V=0$, the sharpest prices implied by all quotes together are
+
+$$
+b^{\ast}_j=\min_{p\in C\cap B}p_j,\qquad a^{\ast}_j=\max_{p\in C\cap B}p_j ,
+$$
+
+the *natural extension* of Walley (1991); two linear programs per event. They satisfy
+$b_j\le b^{\ast}_j\le a^{\ast}_j\le a_j$, and applying the operation twice changes nothing. A quote
+strictly wider than $[b^{\ast}_j,a^{\ast}_j]$ gives no sure profit, but the same position can be
+had at a better price by combining the others. If $V>0$ the set $C\cap B$ is empty; the quotes are
+then first widened by $V$. That is a convention: it moves all quotes by the same amount, unlike the
+Euclidean repair of point forecasts.
+
+**Limits.** The total stake counts contracts of payoff 1, not money. Fees and the size available at a
+price are not modelled. A bid above the ask of the same quote is rejected as an input error; prices of
+two venues can be entered as two forecasts of the same event.
+
+## 6. Minimal conflicts
+
+If a set of forecasts is incoherent, so is every larger one: dropping coordinates maps the coherent
+set of the larger system onto that of the smaller one. The **deletion filter** uses this. It goes
+through the forecasts, drops one, and keeps it out if the rest is still incoherent (one linear program
+per test). It starts from the forecasts that an optimal Dutch book bets on, which are incoherent on
+their own. The result is an *irreducible infeasible subset*: incoherent, while every proper subset is
+coherent.
+
+It is minimal by inclusion, not by count: another conflict with fewer forecasts can exist, and
+forecasts outside the subset can be part of further conflicts. Which one is found depends on the order.
+Each step drops the forecast whose removal leaves the largest guaranteed profit, so that a
+conflict of substance is found before one that only stems from rounding (beyond 16 basic events:
+the smallest stake first). The stated profit is that of the subset alone.
+
+## 7. Weighted repair
+
+With weights $\omega_j>0$ the repair minimises $D_\omega(p,q)=\sum_j\omega_j(p_j-q_j)^2$. This is the
+Bregman divergence of the weighted Brier score $S_\omega(y,w)=\sum_j\omega_j(y_j-W_{wj})^2$, so the
+argument of section 2 applies unchanged:
+
+$$
+S_\omega(q,w)-S_\omega(p^{\ast},w)\ \ge\ D_\omega(p^{\ast},q)\qquad\text{for every world }w .
+$$
+
+**The guarantee is about the weighted score only.** The unweighted score can rise in some world; on
+1,000 random instances with weights between 0.1 and 10 it did so in 303. Only ratios of weights matter.
+Weights of one take the unweighted code path and give identical results. The projection is computed by
+Wolfe's algorithm in the coordinates $\sqrt{\omega_j}\,p_j$.
+
+Weights are not offered for the log score. The weighted optimum can lie closer to 0 or 1 than double
+precision can represent, and the certificate then fails.
+
+## 8. Column generation for many atoms
 
 Enumeration is limited to 22 atoms. Beyond that, `find_dutch_book_cg` keeps a restricted
 master LP over a growing set of worlds. With master stakes $s$, the **pricing problem**
@@ -188,7 +341,13 @@ they meet, so the reported profit is certified in every world. The same oracle p
 Wolfe and Frank-Wolfe projections. Tests cross-check against enumeration on random formula
 sets up to 16 atoms.
 
-## 5. Pairwise question graphs: local and global coherence
+The certified bounds assume the integer-programming solver is exact. On one real question graph the
+HiGHS version bundled with SciPy 1.18 returned a suboptimal vertex, flagged optimal, with presolve
+switched on. The oracle therefore runs with presolve off, and the instance is kept as a regression
+test (`tests/data/milp_presolve_regression.json`). The oracle can be slow for formula sets with deeply
+nested connectives.
+
+## 9. Pairwise question graphs: local and global coherence
 
 Take questions as nodes and, for every pair, the four joint cells as an edge, with one marginal
 per node shared by all its edges. *Local* coherence audits each pair (two marginals and four
@@ -215,7 +374,7 @@ the global profit is never below the largest local profit. Components of the gra
 independent and the sup-norm distance to a product of polytopes is the maximum of the
 component distances.
 
-## 6. The ForecastBench audit
+## 10. The ForecastBench audit
 
 **Data.** The processed forecast sets of ForecastBench (Karger et al. 2025), CC BY-SA 4.0,
 downloaded at run time into `data/raw/` and pinned in `docs/results.json` by URL, ETag, size,
@@ -258,14 +417,17 @@ constant, random and naive baselines are reported separately as references.
 **Materiality.** Forecasts carry at most a few decimals; a forecast vector that is coherent
 before rounding to $d$ decimals lies within $0.5\cdot10^{-d}$ of the polytope in the sup norm,
 so almost every tuple is formally incoherent. The headline therefore also reports the share of
-tuples with guaranteed profit of at least 1%, 5% and 10% per unit of stake.
+tuples with guaranteed profit of at least 1%, 5% and 10% per unit of stake. These shares compare the
+solver output with the threshold directly. Tuples that lie exactly on a threshold are therefore
+counted or not depending on the last bits; the effect, at most one percentage point, is quantified
+in [forecastbench.md](forecastbench.md#incoherence).
 
 **Uncertainty.** Pooled statistics carry 95% percentile intervals from a bootstrap over
 question pairs (1,000 resamples, seed in `results.json`), because the same pair is forecast by
 many configurations and in several rounds. Model configurations are not weighted: configurations
 with more tuples count more in pooled numbers, and per-configuration rows are in `results.json`.
 
-## 7. Validation
+## 11. Validation
 
 `scripts/validation_experiments.py` reruns the invariants on 2,000 seeded random instances and
 writes the extremes to `results.json`; the test suite checks the same invariants on smaller
@@ -280,13 +442,42 @@ Linda conjunction fallacy, modus ponens bounds).
   all ForecastBench tuples.
 - KL projection: first-order optimality over every world and a generic nonlinear solver.
 - Extension bounds: modus ponens and Fréchet closed forms.
-- Column generation: enumeration on up to 16 atoms.
+- Column generation: enumeration on up to 16 atoms, with and without background knowledge.
+- Quotes: enumeration of all basic solutions of the distance program, a bisection solution for
+  mutually exclusive outcomes, and equality with the point result for bid equal to ask.
+- Tightest coherent quotes: enumeration of all basic solutions.
+- Minimal conflicts: every proper subset is audited again.
+- Weighted repair: the margin in the weighted score in every world.
+
+The extremes for the last four and for background knowledge come from
+`scripts/extension_experiments.py` (section `extensions` of `results.json`, with its own metadata).
+
+## 12. What is standard and what is new here
+
+Standard, and not claimed as new: de Finetti's Dutch book theorem and fundamental theorem of
+prevision, LP duality, avoiding sure loss and natural extension (Walley), the deletion filter for
+irreducible infeasible subsets, Wolfe's algorithm, Frank-Wolfe methods, the accuracy-dominance
+theorem of Joyce and of Predd et al., the sequence of linear programs for conditional coherence
+(Coletti and Scozzafava; Gilio), and the sup-norm arbitrage measure of Andrews and Sarkar, which is
+the special case `stake_norm="l1"`.
+
+What this repository adds is an open, tested implementation that is general (any propositional
+formulas, background knowledge, quotes, three stake norms, Brier and log projections, extension
+bounds, called-off bets, graphs of pairwise forecasts), exact (linear-programming and duality-gap
+certificates, not heuristics), scalable beyond enumeration (column generation with a MILP oracle,
+cross-checked against enumeration), and corrective (the dominance certificate per world). The
+ForecastBench audit, the renormalisation baseline and the local-versus-global analysis of its question
+graphs are new empirical work built on it, subject to the limitations stated there. Related work on
+consistency checks for language-model forecasters: Paleka et al. (2024).
+
+Not included: prediction-market adapters, elicitation of models through any API, MaxSAT backends.
 
 ## References
 
 - Andrews, I. and Sarkar, S. (2026). *Dutch Books for Language Models*. arXiv:2609.02797.
 - de Finetti, B. (1937). La prévision: ses lois logiques, ses sources subjectives. *Annales de
   l'Institut Henri Poincaré* 7, 1-68.
+- de Finetti, B. (1974). *Theory of Probability*, vol. 1. Wiley.
 - Joyce, J. M. (1998). A nonpragmatic vindication of probabilism. *Philosophy of Science* 65(4),
   575-603.
 - Karger, E., Bastani, H., Yueh-Han, C., Jacobs, Z., Halawi, D., Zhang, F. and Tetlock, P. E.
@@ -298,5 +489,6 @@ Linda conjunction fallacy, modus ponens bounds).
   Theory* 55(10), 4786-4792.
 - Savage, L. J. (1971). Elicitation of personal probabilities and expectations. *Journal of the
   American Statistical Association* 66(336), 783-801.
+- Walley, P. (1991). *Statistical Reasoning with Imprecise Probabilities*. Chapman and Hall.
 - Wolfe, P. (1976). Finding the nearest point in a polytope. *Mathematical Programming* 11,
   128-149.

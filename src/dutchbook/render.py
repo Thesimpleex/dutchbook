@@ -222,8 +222,10 @@ def _conflict(console: Console, audit: Audit, conflict: Conflict, max_listed: in
     known = " given what is known" if audit.space.given else ""
     if n == 1:
         what = f"this forecast is impossible on its own{known}"
+    elif n == total == 2:
+        what = f"the 2 forecasts cannot both hold{known}"
     elif n == total:
-        what = f"the {n} forecasts cannot all hold{known}, and any {n - 1} of them can"
+        what = f"the {n} forecasts cannot all hold{known}; any {n - 1} can"
     else:
         what = f"these {n} of {total} forecasts cannot all hold{known}"
     console.print()

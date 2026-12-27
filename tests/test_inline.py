@@ -148,7 +148,7 @@ def test_check_exit_codes_and_knowledge(capsys):
     code, out, _ = run(capsys, "check", *pair, "--given", "title -> final")
     assert code == 1
     assert "title → final" in out
-    assert "cannot all hold given what is known" in out
+    assert "cannot both hold given what is known" in out
     code, out, _ = run(capsys, "check", "A = 0.5", "B = 0.4", "C = 0.3", "--exactly-one", "A,B,C")
     assert code == 1
     assert "guarantees 0.067" in out

@@ -1,7 +1,7 @@
-"""Check that the numbers quoted in README.md match docs/results.json.
+"""Check that the numbers quoted in the documentation match docs/results.json.
 
-Every expected string is formatted from the results file; the script fails if one of them
-is missing from the README, which happens when the results change and the text is stale.
+Every expected string is formatted from the results file; the script fails if one of them is
+missing from the page that quotes it, which happens when the results change and the text is stale.
 """
 
 from __future__ import annotations
@@ -99,11 +99,72 @@ def main() -> int:
             f"{max(c['with_cycles']['max_global_profit'] for c in pw):.3f}",
         }
     )
-    readme = (ROOT / "README.md").read_text()
-    missing = {k: v for k, v in expected.items() if v not in readme}
-    for k, v in missing.items():
-        print(f"missing in README: {k}: {v!r}")
-    print(f"{len(expected) - len(missing)} of {len(expected)} quoted numbers match results.json")
+    ext = res["extensions"]
+    ties = ext["threshold_ties"]
+    for t in ("0.01", "0.05", "0.1"):
+        a, b = ties[f"as_stated_{t}"], ties[f"renormalised_{t}"]
+        expected[f"ties {t}"] = (
+            f"{pct(a['share_published'])} becomes {pct(a['share_counting_all_ties'])} as stated"
+        )
+        expected[f"ties {t} renormalised"] = pct(b["share_counting_all_ties"])
+    expected["ties at 5%"] = f"{ties['as_stated_0.05']['tuples_at_the_threshold']:,} tuples lie"
+    val, quotes = res["validation"], ext["quotes"]
+    knowledge, conflicts = ext["background_knowledge"], ext["minimal_conflicts"]
+    assert conflicts["failures"] == 0
+    assert quotes["max_abs_difference_bid_equal_ask_vs_point"] == 0.0
+    assert ext["weights"]["max_abs_difference_weights_of_one_vs_none"] == 0.0
+    worse = ext["weights"]["instances_where_the_unweighted_score_rises_in_some_world"]
+    readme = {
+        "tuples": expected["tuples"],
+        "configurations": expected["configurations"],
+        "resolved": expected["resolved"],
+        "rounds": expected["rounds"],
+        "sum of cells": expected["sum of cells"],
+        "zero shot count": f"{len(zero)} zero-shot configurations",
+        **{
+            k: expected[k]
+            for k in (
+                "mean arbitrage",
+                "mean arbitrage ci",
+                "renormalised mean",
+                "renormalised ci",
+                "bookable",
+                "5pct",
+                "5pct renormalised",
+                "brier raw",
+                "brier projected",
+                "brier renormalised",
+                "brier gain",
+                "brier gain ci",
+                "renormalisation worsens",
+                "violations",
+                "download date",
+            )
+        },
+        "duality": f"{val['random_instances']:,} instances: largest difference "
+        f"{max(val['max_abs_duality_error'].values()):.1e}",
+        "projection": f"{val['projection_instances_vs_brute_force']:,} instances: largest "
+        f"difference {val['max_abs_error_projection_vs_brute_force']:.1e}",
+        "quotes": f"{quotes['instances']:,} instances against vertex enumeration: largest "
+        f"difference {quotes['max_abs_error_profit_vs_vertex_enumeration']:.1e}",
+        "knowledge": f"{knowledge['instances']} instances, integer program against enumeration: "
+        "largest difference "
+        f"{knowledge['max_abs_difference_column_generation_vs_enumeration']:.1e}",
+        "conflicts": f"Conflicts, {conflicts['instances']} instances",
+        "weights": f"In {worse} of {ext['weights']['instances']:,} random instances",
+        "ties": f"the {pct(o['share_arbitrage_ge_5pct'])} become "
+        f"{pct(ties['as_stated_0.05']['share_counting_all_ties'])}",
+        "ties renormalised": f"the {pct(o['share_arbitrage_ge_5pct_after_renorm'])} become "
+        f"{pct(ties['renormalised_0.05']['share_counting_all_ties'])}",
+    }
+    missing = 0
+    for name, wanted in (("README.md", readme), ("docs/forecastbench.md", expected)):
+        text = " ".join((ROOT / name).read_text().split())
+        for k, v in wanted.items():
+            if v not in text:
+                missing += 1
+                print(f"missing in {name}: {k}: {v!r}")
+        print(f"{name}: {len(wanted)} quoted numbers checked")
     return 1 if missing else 0
 
 
